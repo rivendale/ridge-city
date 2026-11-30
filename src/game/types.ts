@@ -85,6 +85,8 @@ export interface Vehicle {
   panic: number;
   hot: boolean;
   slip: number;
+  /** Game time (seconds) when this police car last added a wanted star; -1 if never. */
+  wantedStarAt: number;
 }
 
 export interface Ped {
