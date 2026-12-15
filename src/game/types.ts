@@ -79,6 +79,7 @@ export interface Vehicle {
   traffic: boolean;
   alive: boolean;
   dir: number;
+  distracted?: number;
   pin: number;
   owned: boolean;
   block: boolean;
@@ -122,6 +123,7 @@ export interface Particle {
   max: number;
   color: string;
   size: number;
+  streak?: boolean;
   text?: string;
 }
 
@@ -148,6 +150,11 @@ export interface JobDef {
 }
 
 export interface HudSnapshot {
+  driftCharge: number;
+  boostLeft: number;
+  turboMode: boolean;
+  sillyMode: boolean;
+  spotted: boolean;
   cash: number;
   vehicle: string;
   wanted: number;

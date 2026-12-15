@@ -1,3 +1,5 @@
+import { continuesCheat, matchCheatSequence, type CheatId } from "./cheats";
+import { canChargeDrift, computeNearMissBonus, DRIFT_READY, stepDriftCharge } from "./driving";
 import type {
   CarType,
   Difficulty,
@@ -186,6 +188,21 @@ export function createGame(
   let lastSavedAt = 0;
   let air = 0;
   let spin = 0;
+  let driftCharge = 0;
+  let boostLeft = 0;
+  let driftCashCd = 0;
+  let nearMissCd = 0;
+  let passes = new WeakMap<Vehicle, number>();
+  let spotted = false;
+  let peakWanted = 0;
+  let turboMode = false;
+  let sillyMode = false;
+  let stashUses = 0;
+  let sportsUses = 0;
+  const MAX_PARTICLES = 240;
+  const cheatBuf: string[] = [];
+  let lastCodeTime = 0;
+  let jackTimer = 0;
   let rampCd = 0;
   let fareRiding = false;
   let farePed: Ped | null = null;
@@ -229,7 +246,7 @@ export function createGame(
     toastT = ms / 1000;
   }
 
-  function addCash(n: number) {
+  function addCash(n: number, text = "+$" + n, sound = "cash") {
     player.cash += n;
     if (n > 0) {
       particles.push({
@@ -241,9 +258,9 @@ export function createGame(
         max: 0.9,
         color: "#c6f06a",
         size: 0,
-        text: "+$" + n,
+        text,
       });
-      sfx("cash");
+      sfx(sound);
     }
   }
 
@@ -251,11 +268,19 @@ export function createGame(
     if (settings.shake) trauma = Math.min(1, trauma + amount);
   }
 
+  function pushParticle(p: Particle) {
+    if (particles.length >= MAX_PARTICLES) {
+      const idx = particles.findIndex((item) => !item.text);
+      particles.splice(idx >= 0 ? idx : 0, 1);
+    }
+    particles.push(p);
+  }
+
   function emit(x: number, y: number, color: string, n = 8) {
     for (let i = 0; i < n; i++) {
       const a = Math.random() * Math.PI * 2;
       const sp = 40 + Math.random() * 80;
-      particles.push({
+      pushParticle({
         x,
         y,
         vx: Math.cos(a) * sp,
@@ -383,6 +408,13 @@ export function createGame(
 
   function setWanted(n: number) {
     player.wanted = clamp(n, 0, 5);
+    if (player.wanted > 0) peakWanted = Math.max(peakWanted, player.wanted);
+    else {
+      window.clearTimeout(jackTimer);
+      peakWanted = 0;
+      spotted = false;
+      coolMeter = 0;
+    }
     player.heatTimer = player.wanted ? 8 + player.wanted * 4 : 0;
     player.unseen = 0;
     if (player.wanted > 0) {
@@ -390,6 +422,16 @@ export function createGame(
       syncRoadblocks();
     }
     setSiren(player.wanted > 0 && gameStarted && !busted);
+  }
+
+  function coolStar() {
+    const escaped = player.wanted === 1 && peakWanted >= 2;
+    setWanted(player.wanted - 1);
+    if (escaped) {
+      addCash(75, "+$75", "job");
+      player.respect += 1;
+      toast("ESCAPED · +$75");
+    } else toast(player.wanted === 0 ? "HEAT LOST" : "COOLING  ·  " + player.wanted);
   }
 
   function bumpWanted(n: number) {
@@ -611,6 +653,13 @@ export function createGame(
     sfx("click");
   }
 
+  function leaveVehicle() {
+    player.vehicle = null;
+    driftCharge = boostLeft = 0;
+    passes = new WeakMap();
+    window.clearTimeout(jackTimer);
+  }
+
   function exitCar() {
     const v = player.vehicle;
     if (!v) return;
@@ -618,7 +667,7 @@ export function createGame(
     v.speed = 0;
     v.x = player.x + Math.cos(player.angle + Math.PI / 2) * 28;
     v.y = player.y + Math.sin(player.angle + Math.PI / 2) * 28;
-    player.vehicle = null;
+    leaveVehicle();
     toast("BAILED");
     sfx("jack");
   }
@@ -634,7 +683,8 @@ export function createGame(
     toast("YOU'RE IN  ·  HOLD W");
     sfx("jack");
     bang(0.18);
-    window.setTimeout(() => {
+    window.clearTimeout(jackTimer);
+    jackTimer = window.setTimeout(() => {
       if (player.vehicle === v) bumpWanted(Math.max(player.wanted, 1));
     }, 1400);
     if (onClock && currentJob === "boost1" && jobProg === 0) {
@@ -820,6 +870,11 @@ export function createGame(
     addCash(-150);
     setWanted(0);
     cops.length = 0;
+    driftCharge = 0;
+    boostLeft = 0;
+    passes = new WeakMap();
+    player.vehicle.speed = 0;
+    player.vehicle.slip = 0;
     player.vehicle.color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
     sprayLock = 2.4;
     toast("RESPRAY  ·  HEAT LOST");
@@ -838,7 +893,7 @@ export function createGame(
     v.taken = false;
     v.x = -400;
     v.y = -400;
-    player.vehicle = null;
+    leaveVehicle();
     toast("FENCED  ·  +$" + pay);
     sfx("cash");
     persist();
@@ -1175,7 +1230,7 @@ export function createGame(
     if (player.vehicle) {
       player.vehicle.taken = false;
       player.vehicle.speed = 0;
-      player.vehicle = null;
+      leaveVehicle();
     }
     cops.length = 0;
     setWanted(0);
@@ -1261,6 +1316,37 @@ export function createGame(
     return { ix, iy, len: Math.min(1, len), other, kx, ky };
   }
 
+  function soundHorn() {
+    scarePeds(player.x, player.y, 220, 2.2);
+    if (!sillyMode) return sfx("horn");
+    sfx("confetti");
+    for (const color of ["#ff6199", "#56faff", "#ffe052", "#aeff60", "#ad80ff", "#ff944c"])
+      emit(player.x, player.y, color, 4);
+    for (const c of cops) {
+      if (!c.alive || dist(c.x, c.y, player.x, player.y) > 220) continue;
+      c.pin = 0;
+      c.speed *= 0.35;
+      c.distracted = 1.2;
+    }
+  }
+
+  // Score on leaving the proximity band so a hit cannot count as a close pass.
+  function checkPass(car: Vehicle, d: number) {
+    if (!player.vehicle) return;
+    const closest = passes.get(car);
+    if (d < 42) {
+      passes.set(car, Math.min(closest ?? Infinity, d));
+    } else if (closest != null) {
+      passes.delete(car);
+      // Moving cruisers have a larger collision radius than traffic.
+      if (car.cop && !car.block && closest < 30) return;
+      if (computeNearMissBonus(closest, player.vehicle.speed, nearMissCd)) {
+        nearMissCd = 1.5;
+        addCash(10, "NEAR MISS +$10", "near");
+      }
+    }
+  }
+
   function just(code: string) {
     return held.has(code) && !prevHeld.has(code);
   }
@@ -1289,10 +1375,12 @@ export function createGame(
         toast(radioLabel);
       }
     }
-    if (edgeHorn) {
-      sfx("horn");
-      scarePeds(player.x, player.y, 220, 2.2);
+    if (screen !== "play") {
+      cheatBuf.length = 0;
+      driftCharge = 0;
+      if (screen === "garage") boostLeft = 0;
     }
+    if (edgeHorn && screen === "play") soundHorn();
     edgeJack = edgeAct = edgeMap = edgePause = edgeRadio = edgeHorn = false;
     if (just("KeyR") && screen === "play") {
       if (radioOffer) skipRadio();
@@ -1301,7 +1389,7 @@ export function createGame(
         toast(radioLabel);
       }
     }
-    if (just("KeyH") && screen === "play") sfx("horn");
+
 
     if (toastT > 0) toastT -= dt;
     else toastMsg = "";
@@ -1316,6 +1404,8 @@ export function createGame(
       return;
     }
 
+    nearMissCd = Math.max(0, nearMissCd - dt);
+    driftCashCd = Math.max(0, driftCashCd - dt);
     hour = (hour + dt / 20) % 24;
     if (alarm) {
       alarm.t -= dt;
@@ -1391,22 +1481,41 @@ export function createGame(
         v.angle += 6.2 * dt;
         v.speed *= Math.exp(-1.4 * dt);
       }
-      if (throttle) v.speed = Math.min(v.max, v.speed + v.acc * dt);
+      boostLeft = Math.max(0, boostLeft - dt);
+      const grounded = air <= 0 && spin <= 0;
+      const drift = grounded
+        ? stepDriftCharge(driftCharge, handbrake, v.speed, Math.abs(steer), dt, turboMode)
+        : { charge: 0, boostTriggered: false, boostDuration: 0 };
+      const charging = grounded && canChargeDrift(handbrake, v.speed, Math.abs(steer));
+      driftCharge = drift.charge;
+      if (drift.boostTriggered) {
+        boostLeft = drift.boostDuration;
+        v.speed = Math.max(0, v.speed) + v.max * 0.34;
+        sfx("boost");
+        if (player.wanted > 0 && driftCashCd <= 0 && !inGaragePark(player.x, player.y)) {
+          driftCashCd = 3.5;
+          addCash(15);
+          toast("DRIFT BOOST · +$15");
+        }
+      }
+      const maxSpeed = v.max * (boostLeft > 0 ? (turboMode ? 1.42 : 1.28) : 1);
+      if (throttle || boostLeft > 0) v.speed = Math.min(maxSpeed, v.speed + v.acc * dt);
       else v.speed *= Math.exp((feel.calm ? -2.05 : -1.65) * dt);
       if (brake) v.speed = Math.max(-v.max * 0.35, v.speed - v.acc * 1.4 * dt);
       if (!onRoad(player.x, player.y) && air <= 0) {
         v.speed *= Math.exp(-1.1 * dt);
-        v.speed = clamp(v.speed, -v.max * 0.45, v.max * 0.62);
+        v.speed = clamp(v.speed, -v.max * 0.45, maxSpeed * 0.62);
       }
       if (handbrake) v.speed *= Math.exp((v.type === "sport" ? -0.45 : -0.9) * dt);
       const t = Math.min(1, Math.abs(v.speed) / Math.max(60, v.max));
-      const spdFactor = 1.08 - 0.58 * t * t;
+      const spdFactor = 1.08 - 0.58 * t * t + 0.08 * (1 - t);
       const turnMul = v.type === "van" ? 0.78 : 1;
       if (Math.abs(v.speed) > 8 && spin <= 0) {
         v.angle += steer * v.turn * turnMul * Math.sign(v.speed) * spdFactor * dt * (handbrake ? 1.45 : 1);
       }
       const slipTarget = steer * Math.min(1, Math.abs(v.speed) / 170) * feel.slide * (handbrake ? 1.35 : 1);
-      v.slip += (slipTarget * 0.7 - v.slip) * Math.min(1, dt * (v.type === "sport" ? 2.6 : 5.5));
+      const grip = steer * v.slip <= 0 ? 8 : v.type === "sport" ? 2.6 : 5.5;
+      v.slip += (slipTarget * 0.7 - v.slip) * (1 - Math.exp(-grip * dt));
       v.slip = clamp(v.slip, -0.72, 0.72);
       if (Math.abs(steer) > 0.25 && Math.abs(v.speed) > 80) v.speed *= Math.exp(-feel.plant * 0.7 * dt);
       player.angle = v.angle;
@@ -1426,7 +1535,7 @@ export function createGame(
           const straight = Math.cos(v.angle) > 0.62 && v.speed > 200;
           if (straight) {
             air = 0.5;
-            v.speed = Math.min(v.max * 1.05, v.speed * 1.08);
+            v.speed = Math.min(maxSpeed * 1.05, v.speed * 1.08);
             addCash(40);
             toast("CLEARED  ·  +$40");
             bang(0.18);
@@ -1459,6 +1568,19 @@ export function createGame(
       }
       v.x = player.x;
       v.y = player.y;
+      if (charging || boostLeft > 0) {
+        const dx = Math.cos(v.angle);
+        const dy = Math.sin(v.angle);
+        for (const side of [-1, 1]) {
+          const x = v.x - dx * v.w / 2 - side * dy * v.h * 0.32;
+          const y = v.y - dy * v.w / 2 + side * dx * v.h * 0.32;
+          if (charging) emit(x, y, driftCharge >= DRIFT_READY ? "#52faff" : "#ffb837", 1);
+          if (boostLeft > 0) pushParticle({
+            x, y, vx: -dx * 140, vy: -dy * 140, life: 0.14, max: 0.14,
+            color: "#88faff", size: 2, streak: true,
+          });
+        }
+      }
       if (Math.abs(v.speed) > 150 || handbrake || Math.abs(v.slip) > 0.28) {
         skids.push({ x: player.x, y: player.y, a: head, life: v.type === "sport" ? 2.1 : 1.4 });
         if (skids.length > 90) skids.shift();
@@ -1518,8 +1640,7 @@ export function createGame(
         coolMeter += dt / 1.7;
         if (coolMeter >= 1) {
           coolMeter = 0;
-          setWanted(player.wanted - 1);
-          toast(player.wanted === 0 ? "HEAT LOST" : "COOLING  ·  " + player.wanted + " STAR");
+          coolStar();
         }
       }
     } else if (coolMeter > 0) coolMeter = Math.max(0, coolMeter - dt * 0.35);
@@ -1587,6 +1708,7 @@ export function createGame(
     for (const t of traffic) {
       if (!t.alive) continue;
       const d = dist(t.x, t.y, player.x, player.y);
+      checkPass(t, d);
       const pSpd = player.vehicle ? Math.abs(player.vehicle.speed) : 0;
       if (player.vehicle && pSpd > 95 && d < 260) {
         const fx = Math.cos(player.angle);
@@ -1645,19 +1767,24 @@ export function createGame(
     }
 
     let pinning = false;
+    spotted = false;
     if (player.wanted <= 0) {
       for (const c of cops) c.alive = false;
     } else {
       ensureCops();
       syncRoadblocks();
-      let seen = false;
+
       const hiding = inGaragePark(player.x, player.y);
       for (const c of cops) {
         if (!c.alive) continue;
         const d = dist(c.x, c.y, player.x, player.y);
+        if (c.distracted && c.distracted > 0) {
+          c.distracted = Math.max(0, c.distracted - dt);
+          continue;
+        }
+        if (d < 560) spotted = true;
         if (c.block) {
           c.speed = 0;
-          if (d < 560) seen = true;
           const catchR = player.vehicle ? 38 : 44;
           const playerSpd = player.vehicle ? Math.abs(player.vehicle.speed) : 0;
           const grab = !hiding && d < catchR && playerSpd < 80;
@@ -1680,10 +1807,10 @@ export function createGame(
         c.x += Math.cos(c.angle) * c.speed * dt;
         c.y += Math.sin(c.angle) * c.speed * dt;
         resolveSolid(c, 14);
-        if (d < 560) seen = true;
+        const postDist = dist(c.x, c.y, player.x, player.y);
         const catchR = player.vehicle ? 38 : 44;
         const playerSpd = player.vehicle ? Math.abs(player.vehicle.speed) : 0;
-        const grab = !hiding && d < catchR && playerSpd < 100;
+        const grab = !hiding && postDist < catchR && playerSpd < 100;
         if (grab) {
           c.pin += dt;
           pinning = true;
@@ -1691,7 +1818,7 @@ export function createGame(
             (player.vehicle ? (player.wanted >= 3 ? 0.38 : 0.52) : 0.2) + (difficulty === "beginner" ? 0.45 : 0);
           if (c.pin >= need) doBust();
         } else c.pin = Math.max(0, c.pin - dt * 2);
-        if (player.vehicle && d < 30 && playerSpd > 130) {
+        if (player.vehicle && postDist < 30 && playerSpd > 130) {
           c.speed *= 0.25;
           player.vehicle.speed *= 0.82;
           bumpWanted(Math.min(5, player.wanted + 1));
@@ -1699,16 +1826,16 @@ export function createGame(
           bang(0.3);
           emit(c.x, c.y, "#e23d3d", 10);
         }
+        checkPass(c, postDist);
       }
-      if (seen) {
+      if (spotted) {
         player.unseen = 0;
         player.heatTimer = Math.max(player.heatTimer, 3);
       } else player.unseen += dt;
       player.heatTimer -= dt;
       if (player.unseen > 6 && player.heatTimer <= 0 && player.wanted > 0) {
-        setWanted(player.wanted - 1);
-        player.unseen = 2.2;
-        toast(player.wanted === 0 ? "HEAT LOST" : "COOLING  ·  " + player.wanted);
+        coolStar();
+        if (player.wanted > 0) player.unseen = 2.2;
       }
     }
 
@@ -1814,7 +1941,7 @@ export function createGame(
     camera.shakeY = (Math.random() * 2 - 1) * sh * 14;
 
     const vs = viewSize();
-    const look = player.vehicle ? Math.abs(player.vehicle.speed) * 0.34 : 0;
+    const look = player.vehicle ? Math.abs(player.vehicle.speed) * (boostLeft > 0 ? 0.46 : 0.34) : 0;
     const tx = player.x + Math.cos(player.angle) * look - vs.w / 2;
     const ty = player.y + Math.sin(player.angle) * look - vs.h / 2;
     const k = 1 - Math.exp(-5.2 * dt);
@@ -1878,6 +2005,7 @@ export function createGame(
     const mph = player.vehicle ? Math.abs(player.vehicle.speed) * 0.22 : 0;
     const nav = currentNav();
     return {
+      driftCharge, boostLeft, turboMode, sillyMode, spotted,
       cash: Math.floor(player.cash),
       vehicle: player.vehicle ? player.vehicle.name : "ON FOOT",
       wanted: player.wanted,
@@ -1942,6 +2070,7 @@ export function createGame(
       hour,
       vs,
       nav: currentNav(),
+      boostLeft,
       lift: air,
       fare: fareRiding,
     };
@@ -1951,7 +2080,8 @@ export function createGame(
     if (player.wanted > 0 && gameStarted && !busted && screen === "play") {
       const g = ctx.createRadialGradient(hud.w / 2, hud.h / 2, hud.w * 0.35, hud.w / 2, hud.h / 2, hud.w * 0.72);
       g.addColorStop(0, "rgba(0,0,0,0)");
-      g.addColorStop(1, "rgba(180,30,30," + (0.12 + player.wanted * 0.05) + ")");
+      const tint = spotted ? (Math.sin(now / 180) > 0 ? "255,48,70" : "54,123,255") : "218,165,87";
+      g.addColorStop(1, `rgba(${tint},${0.1 + player.wanted * 0.035})`);
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, hud.w, hud.h);
     }
@@ -2037,6 +2167,57 @@ export function createGame(
     persist();
   }
 
+  function deliverCoupe() {
+    const cars = [...parked, ...traffic, ...cops].filter(v => v.alive && !v.taken);
+    for (let radius = 48; radius <= 400; radius += 24) {
+      for (let i = 0; i < 16; i++) {
+        const angle = player.angle + i * Math.PI / 8;
+        const spot = {
+          x: clamp(player.x + radius * Math.cos(angle), 22, WORLD.w - 22),
+          y: clamp(player.y + radius * Math.sin(angle), 22, WORLD.h - 180),
+        };
+        if (spot.y > WORLD.h - 180) continue;
+        if (resolveSolid(spot, 21)) continue;
+        if (dist(player.x, player.y, spot.x, spot.y) < 42) continue;
+        if (cars.some(v => dist(spot.x, spot.y, v.x, v.y) < 44)) continue;
+        parked.push(makeCar(spot.x, spot.y, "sport", player.angle, { owned: true }));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function activateCheat(id: CheatId) {
+    switch (id) {
+      case "turbo":
+        turboMode = !turboMode;
+        toast(turboMode ? "TURBO CHARGED · NITRO DRIFT" : "TURBO MODE OFF");
+        break;
+      case "cooloff":
+        setWanted(0);
+        cops.length = 0;
+        if (player.vehicle) player.vehicle.color = "#e0b84c";
+        toast("GONE COLD · FRESH COAT");
+        return sfx("spray");
+      case "stash":
+        if (stashUses >= 3) return;
+        stashUses++;
+        addCash(500, "+$500", "cheat");
+        return toast("MACK'S STASH · +$500");
+      case "sports":
+        if (sportsUses >= 4) return toast("DELIVERY LIMIT REACHED");
+        if (!deliverCoupe()) return toast("NO ROOM FOR DELIVERY");
+        sportsUses++;
+        toast("SPECIAL DELIVERY · SPORT");
+        break;
+      case "silly":
+        sillyMode = !sillyMode;
+        toast(sillyMode ? "MINISTRY OF SILLY DRIVING · PRESS H" : "SILLY MODE OFF");
+        return sfx("confetti");
+    }
+    sfx("cheat");
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     const code = e.code || "";
     const arrow =
@@ -2053,8 +2234,25 @@ export function createGame(
     const mapped =
       code ||
       ({ ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight" }[e.key] ?? "");
-    if (mapped) held.add(mapped);
     if (e.repeat) return;
+    if (screen === "play") {
+      // Pause always wins if S is still held (braking) or outside quick-typing cadence.
+      if (code === "KeyP" && (held.has("KeyS") || e.timeStamp === 0 || e.timeStamp - lastCodeTime > 450)) {
+        cheatBuf.length = 0;
+      }
+      lastCodeTime = e.timeStamp;
+      cheatBuf.push(code);
+      if (cheatBuf.length > 12) cheatBuf.shift();
+      const cheat = matchCheatSequence(cheatBuf);
+      if (cheat) {
+        cheatBuf.length = 0;
+        activateCheat(cheat);
+        return;
+      }
+      if (continuesCheat(cheatBuf)) return;
+      if (code === "KeyH") edgeHorn = true;
+    } else cheatBuf.length = 0;
+    if (mapped) held.add(mapped);
     if (code === "KeyE") edgeJack = true;
     if (code === "Space" || code === "NumpadEnter") edgeAct = true;
   }
@@ -2066,6 +2264,7 @@ export function createGame(
     if (e.key === "ArrowRight") held.delete("ArrowRight");
   }
   function onBlur() {
+    cheatBuf.length = 0;
     held.clear();
     virtualHeld.clear();
   }
@@ -2242,6 +2441,7 @@ export function createGame(
     snapshot,
     destroy() {
       running = false;
+      window.clearTimeout(jackTimer);
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("keyup", onKeyUp, true);

@@ -22,6 +22,7 @@ export interface DrawState {
   props: Prop[];
   skids: Skid[];
   particles: Particle[];
+  boostLeft: number;
   player: { x: number; y: number; angle: number; vehicle: Vehicle | null; wanted: number };
   camera: { x: number; y: number; shakeX: number; shakeY: number };
   hour: number;
@@ -92,13 +93,43 @@ function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
   ctx.closePath();
 }
 
-export function drawCar(ctx: CanvasRenderingContext2D, c: Vehicle, siren: boolean, now: number) {
+export function drawCar(ctx: CanvasRenderingContext2D, c: Vehicle, siren: boolean, now: number, boosting = false) {
   const w = c.w;
   const h = c.h;
   const type = c.type;
   ctx.save();
   ctx.translate(c.x, c.y);
   ctx.rotate(c.angle);
+  if (siren && !c.block && (c.distracted ?? 0) <= 0) {
+    const beam = ctx.createLinearGradient(w / 2, 0, 150, 0);
+    beam.addColorStop(0, Math.sin(now / 180) > 0 ? "rgba(255,68,85,.26)" : "rgba(80,162,255,.28)");
+    beam.addColorStop(1, "transparent");
+    ctx.fillStyle = beam;
+    ctx.beginPath();
+    ctx.moveTo(w / 2, -6);
+    ctx.lineTo(150, -52);
+    ctx.lineTo(150, 52);
+    ctx.lineTo(w / 2, 6);
+    ctx.fill();
+  }
+  if (boosting) {
+    ctx.save();
+    ctx.shadowColor = "#32eaff";
+    ctx.shadowBlur = 9;
+    for (const y of [-h * 0.3, h * 0.3]) {
+      const rear = -w / 2;
+      const length = 21 + 4 * Math.sin(now / 32 + y);
+      ctx.fillStyle = "#28dcff";
+      ctx.beginPath();
+      ctx.moveTo(rear, y - 2.6);
+      ctx.lineTo(rear - length, y);
+      ctx.lineTo(rear, y + 2.6);
+      ctx.fill();
+      ctx.fillStyle = "#efffff";
+      ctx.fillRect(rear - 9, y - 1, 9, 2);
+    }
+    ctx.restore();
+  }
   ctx.fillStyle = "rgba(0,0,0,0.38)";
   ctx.beginPath();
   ctx.ellipse(1.5, 2.5, w * 0.48, h * 0.46, 0, 0, Math.PI * 2);
@@ -540,7 +571,7 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
   }
   for (const v of s.parked) if (!v.taken) drawCar(ctx, v, false, now);
   for (const t of s.traffic) if (t.alive) drawCar(ctx, t, false, now);
-  for (const c of s.cops) if (c.alive) drawCar(ctx, c, true, now);
+  for (const c of s.cops) if (c.alive) drawCar(ctx, c, s.player.wanted > 0, now);
   for (const p of s.peds) drawPerson(ctx, p.x, p.y, p.wander, p.color, p.kind, p.down);
   const player = s.player;
   if (player.vehicle) {
@@ -564,9 +595,9 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
     if (s.lift > 0) {
       ctx.save();
       ctx.translate(-10, -16);
-      drawCar(ctx, v, false, now);
+      drawCar(ctx, v, false, now, s.boostLeft > 0);
       ctx.restore();
-    } else drawCar(ctx, v, false, now);
+    } else drawCar(ctx, v, false, now, s.boostLeft > 0);
     if (s.fare) {
       drawPerson(
         ctx,
@@ -588,6 +619,13 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
       ctx.font = "700 13px Barlow Condensed, sans-serif";
       ctx.textAlign = "center";
       ctx.fillText(p.text, p.x, p.y);
+    } else if (p.streak) {
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = p.size;
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y);
+      ctx.lineTo(p.x + p.vx * 0.08, p.y + p.vy * 0.08);
+      ctx.stroke();
     } else {
       ctx.fillStyle = p.color;
       ctx.beginPath();

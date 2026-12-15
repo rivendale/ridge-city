@@ -1,3 +1,4 @@
+import { DRIFT_READY } from "./driving";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
   Map as MapIcon,
@@ -13,6 +14,11 @@ import { CATALOG } from "./world";
 import { hasSave, saveStamp } from "./save";
 
 const emptyHud: HudSnapshot = {
+  driftCharge: 0,
+  boostLeft: 0,
+  turboMode: false,
+  sillyMode: false,
+  spotted: false,
   cash: 0,
   vehicle: "ON FOOT",
   wanted: 0,
@@ -159,6 +165,9 @@ export function RidgeCity() {
   }, []);
 
   const g = gameRef;
+  const driftFill = hud.boostLeft > 0
+    ? Math.min(1, hud.boostLeft / (hud.turboMode ? 1.15 : 0.85))
+    : hud.driftCharge;
   const playing = hud.screen !== "start" && hud.screen !== "settings";
 
   return (
@@ -183,6 +192,20 @@ export function RidgeCity() {
                 <div className="heat-track">
                   <div className="heat-fill" style={{ width: `${hud.heatPct}%` }} />
                 </div>
+              </div>
+            )}
+            {hud.screen === "play" && (hud.driftCharge > 0.05 || hud.boostLeft > 0) && (
+              <div className={"drift-meter" + (hud.boostLeft || hud.driftCharge >= DRIFT_READY ? " ready" : "")}>
+                {hud.boostLeft > 0 ? "BOOST" : "DRIFT"}
+                <div>
+                  <span style={{ transform: `scaleX(${driftFill})` }} />
+                </div>
+              </div>
+            )}
+            {(hud.turboMode || hud.sillyMode) && (
+              <div className="mode-badges">
+                {hud.turboMode && <span className="badge-turbo">TURBO</span>}
+                {hud.sillyMode && <span className="badge-silly">SILLY</span>}
               </div>
             )}
             <div className="hud-meta">
@@ -250,8 +273,8 @@ export function RidgeCity() {
               </button>
             </div>
             <div className="cmd-row">
-              <button type="button" className="act sm brake" aria-label="Brake" {...padHold(g, "ShiftLeft")}>
-                BRAKE
+              <button type="button" className="act sm brake" aria-label={hud.vehicle === "ON FOOT" ? "Brake" : "Slide"} {...padHold(g, "ShiftLeft")}>
+                {hud.vehicle === "ON FOOT" ? "BRAKE" : "SLIDE"}
               </button>
               <button type="button" className="act jack" aria-label="Jack or bail" {...padHold(g, "KeyE")}>
                 JACK

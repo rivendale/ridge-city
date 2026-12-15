@@ -51,17 +51,18 @@ export function cycleRadio() {
   return STATIONS[radioIndex];
 }
 
-function beep(freq: number, dur: number, type: OscillatorType, gain: number, dest?: GainNode) {
+function beep(freq: number, dur: number, type: OscillatorType, gain: number, delay = 0, endFreq?: number) {
   if (!bus) return;
-  const t = bus.ctx.currentTime;
+  const t = bus.ctx.currentTime + delay;
   const o = bus.ctx.createOscillator();
   const g = bus.ctx.createGain();
   o.type = type;
-  o.frequency.value = freq;
+  o.frequency.setValueAtTime(freq, t);
+  if (endFreq) o.frequency.exponentialRampToValueAtTime(endFreq, t + dur);
   g.gain.setValueAtTime(gain, t);
   g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
   o.connect(g);
-  g.connect(dest ?? bus.sfx);
+  g.connect(bus.sfx);
   o.start(t);
   o.stop(t + dur + 0.02);
 }
@@ -70,6 +71,21 @@ export function sfx(kind: string) {
   if (!bus || muted) return;
   const r = () => 0.92 + Math.random() * 0.16;
   switch (kind) {
+    case "boost":
+      beep(95, 0.55, "sawtooth", 0.065, 0, 960);
+      beep(190, 0.46, "triangle", 0.12, 0.04, 1600);
+      break;
+    case "near":
+      beep(1568, 0.14, "triangle", 0.11);
+      beep(2349, 0.1, "sine", 0.06, 0.025);
+      break;
+    case "cheat":
+      [523, 659, 784].forEach((hz, i) => beep(hz, 0.3, "triangle", 0.15, i * 0.08));
+      break;
+    case "confetti":
+      beep(392, 0.21, "square", 0.07, 0, 523);
+      beep(587, 0.34, "square", 0.075, 0.13, 330);
+      break;
     case "jack":
       beep(140 * r(), 0.12, "square", 0.12);
       beep(90, 0.18, "sawtooth", 0.08);
