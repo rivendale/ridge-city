@@ -22,3 +22,8 @@ export function stepDriftCharge(
 export function computeNearMissBonus(distPx: number, playerSpeed: number, cooldown: number): boolean {
   return distPx >= 29 && distPx < 42 && Math.abs(playerSpeed) > 180 && cooldown <= 0;
 }
+
+// Street-pursuit escape payout applies only when cooling the last star from a >=2-star chase outside the garage lot.
+export function shouldAwardEscape(wantedBefore: number, peakWanted: number, fromGarage: boolean): boolean {
+  return !fromGarage && wantedBefore === 1 && peakWanted >= 2;
+}

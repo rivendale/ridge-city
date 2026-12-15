@@ -1,5 +1,5 @@
-import { continuesCheat, matchCheatSequence, type CheatId } from "./cheats";
-import { canChargeDrift, computeNearMissBonus, DRIFT_READY, stepDriftCharge } from "./driving";
+import { isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES, type CheatId } from "./cheats";
+import { canChargeDrift, computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "./driving";
 import type {
   CarType,
   Difficulty,
@@ -199,9 +199,9 @@ export function createGame(
   let sillyMode = false;
   let stashUses = 0;
   let sportsUses = 0;
+  let sillyHornCd = 0;
   const MAX_PARTICLES = 240;
   const cheatBuf: string[] = [];
-  let lastCodeTime = 0;
   let jackTimer = 0;
   let rampCd = 0;
   let fareRiding = false;
@@ -424,8 +424,9 @@ export function createGame(
     setSiren(player.wanted > 0 && gameStarted && !busted);
   }
 
-  function coolStar() {
-    const escaped = player.wanted === 1 && peakWanted >= 2;
+  function coolStar(fromGarage = false) {
+    if (fromGarage) peakWanted = 0;
+    const escaped = shouldAwardEscape(player.wanted, peakWanted, fromGarage);
     setWanted(player.wanted - 1);
     if (escaped) {
       addCash(75, "+$75", "job");
@@ -991,6 +992,9 @@ export function createGame(
       savedAt: lastSavedAt,
       heldJob: heldStory,
       ride,
+      peakWanted,
+      stashUses,
+      sportsUses,
     };
     writeSave(blob);
   }
@@ -1044,6 +1048,9 @@ export function createGame(
       player.angle = v.angle;
     }
     setWanted(s.wanted);
+    peakWanted = s.wanted > 0 ? Math.max(s.wanted, s.peakWanted ?? 0) : 0;
+    stashUses = Math.max(0, Math.floor(s.stashUses ?? 0));
+    sportsUses = Math.max(0, Math.floor(s.sportsUses ?? 0));
     restoreMarkers();
   }
 
@@ -1322,6 +1329,8 @@ export function createGame(
     sfx("confetti");
     for (const color of ["#ff6199", "#56faff", "#ffe052", "#aeff60", "#ad80ff", "#ff944c"])
       emit(player.x, player.y, color, 4);
+    if (sillyHornCd > 0) return;
+    sillyHornCd = 3.0;
     for (const c of cops) {
       if (!c.alive || dist(c.x, c.y, player.x, player.y) > 220) continue;
       c.pin = 0;
@@ -1406,6 +1415,7 @@ export function createGame(
 
     nearMissCd = Math.max(0, nearMissCd - dt);
     driftCashCd = Math.max(0, driftCashCd - dt);
+    sillyHornCd = Math.max(0, sillyHornCd - dt);
     hour = (hour + dt / 20) % 24;
     if (alarm) {
       alarm.t -= dt;
@@ -1482,7 +1492,12 @@ export function createGame(
         v.speed *= Math.exp(-1.4 * dt);
       }
       boostLeft = Math.max(0, boostLeft - dt);
-      const grounded = air <= 0 && spin <= 0;
+      const inLot = inGaragePark(player.x, player.y);
+      if (inLot) {
+        boostLeft = 0;
+        driftCharge = 0;
+      }
+      const grounded = air <= 0 && spin <= 0 && !inLot;
       const drift = grounded
         ? stepDriftCharge(driftCharge, handbrake, v.speed, Math.abs(steer), dt, turboMode)
         : { charge: 0, boostTriggered: false, boostDuration: 0 };
@@ -1492,7 +1507,7 @@ export function createGame(
         boostLeft = drift.boostDuration;
         v.speed = Math.max(0, v.speed) + v.max * 0.34;
         sfx("boost");
-        if (player.wanted > 0 && driftCashCd <= 0 && !inGaragePark(player.x, player.y)) {
+        if (player.wanted > 0 && driftCashCd <= 0) {
           driftCashCd = 3.5;
           addCash(15);
           toast("DRIFT BOOST · +$15");
@@ -1640,7 +1655,7 @@ export function createGame(
         coolMeter += dt / 1.7;
         if (coolMeter >= 1) {
           coolMeter = 0;
-          coolStar();
+          coolStar(true);
         }
       }
     } else if (coolMeter > 0) coolMeter = Math.max(0, coolMeter - dt * 0.35);
@@ -2188,6 +2203,9 @@ export function createGame(
   }
 
   function activateCheat(id: CheatId) {
+    if (!isCheatAllowedForJob(currentJob)) {
+      return toast("FINISH GUIDED JOBS TO USE CODES");
+    }
     switch (id) {
       case "turbo":
         turboMode = !turboMode;
@@ -2200,25 +2218,29 @@ export function createGame(
         toast("GONE COLD · FRESH COAT");
         return sfx("spray");
       case "stash":
-        if (stashUses >= 3) return;
+        if (stashUses >= MAX_STASH_USES) return toast("STASH LIMIT REACHED");
         stashUses++;
         addCash(500, "+$500", "cheat");
+        persist();
         return toast("MACK'S STASH · +$500");
       case "sports":
-        if (sportsUses >= 4) return toast("DELIVERY LIMIT REACHED");
+        if (sportsUses >= MAX_SPORTS_USES) return toast("DELIVERY LIMIT REACHED");
         if (!deliverCoupe()) return toast("NO ROOM FOR DELIVERY");
         sportsUses++;
+        persist();
         toast("SPECIAL DELIVERY · SPORT");
         break;
       case "silly":
         sillyMode = !sillyMode;
-        toast(sillyMode ? "MINISTRY OF SILLY DRIVING · PRESS H" : "SILLY MODE OFF");
+        toast(sillyMode ? "DEPARTMENT OF UNHELPFUL HORNS · PRESS H" : "SILLY MODE OFF");
         return sfx("confetti");
     }
     sfx("cheat");
   }
 
   function onKeyDown(e: KeyboardEvent) {
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
     const code = e.code || "";
     const arrow =
       code === "ArrowUp" ||
@@ -2236,11 +2258,6 @@ export function createGame(
       ({ ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight" }[e.key] ?? "");
     if (e.repeat) return;
     if (screen === "play") {
-      // Pause always wins if S is still held (braking) or outside quick-typing cadence.
-      if (code === "KeyP" && (held.has("KeyS") || e.timeStamp === 0 || e.timeStamp - lastCodeTime > 450)) {
-        cheatBuf.length = 0;
-      }
-      lastCodeTime = e.timeStamp;
       cheatBuf.push(code);
       if (cheatBuf.length > 12) cheatBuf.shift();
       const cheat = matchCheatSequence(cheatBuf);
@@ -2249,7 +2266,6 @@ export function createGame(
         activateCheat(cheat);
         return;
       }
-      if (continuesCheat(cheatBuf)) return;
       if (code === "KeyH") edgeHorn = true;
     } else cheatBuf.length = 0;
     if (mapped) held.add(mapped);

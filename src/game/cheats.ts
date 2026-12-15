@@ -1,28 +1,29 @@
+import type { JobId } from "./types";
+
 export type CheatId = "turbo" | "cooloff" | "stash" | "sports" | "silly";
 
-const cheats: [CheatId, string[]][] = [
-  ["turbo", ["KeyT", "KeyU", "KeyR", "KeyB", "KeyO"]],
+// No code contains KeyP (pause) or KeyR (radio) so gameplay shortcuts are never swallowed.
+export const CHEAT_SEQUENCES: readonly [CheatId, readonly string[]][] = [
+  ["turbo", ["KeyB", "KeyO", "KeyO", "KeyS", "KeyT"]],
   ["turbo", ["ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowLeft", "ArrowRight", "ArrowLeft", "ArrowRight", "KeyB", "KeyA"]],
   ["cooloff", ["KeyC", "KeyO", "KeyO", "KeyL", "KeyO", "KeyF", "KeyF"]],
   ["stash", ["KeyS", "KeyT", "KeyA", "KeyS", "KeyH"]],
-  ["sports", ["KeyS", "KeyP", "KeyO", "KeyR", "KeyT", "KeyS"]],
+  ["sports", ["KeyB", "KeyO", "KeyL", "KeyT"]],
   ["silly", ["KeyS", "KeyI", "KeyL", "KeyL", "KeyY"]],
 ];
 
+export const GUIDED_CHEAT_BLOCKED: ReadonlySet<JobId> = new Set(["meet", "boost1", "shop1"]);
+export const MAX_STASH_USES = 3;
+export const MAX_SPORTS_USES = 4;
+
 export function matchCheatSequence(codes: readonly string[]): CheatId | null {
-  for (const [id, sequence] of cheats) {
+  for (const [id, sequence] of CHEAT_SEQUENCES) {
     const start = codes.length - sequence.length;
     if (start >= 0 && sequence.every((code, i) => codes[start + i] === code)) return id;
   }
   return null;
 }
 
-// Reserve pause and radio only when they continue a code.
-export function continuesCheat(codes: readonly string[]): boolean {
-  const last = codes.at(-1);
-  if (last !== "KeyP" && last !== "KeyR") return false;
-  return cheats.some(([, sequence]) => {
-    const end = sequence.indexOf(last);
-    return end > 0 && sequence.slice(0, end + 1).every((code, i) => codes.at(i - end - 1) === code);
-  });
+export function isCheatAllowedForJob(jobId: JobId): boolean {
+  return !GUIDED_CHEAT_BLOCKED.has(jobId);
 }

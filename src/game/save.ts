@@ -20,6 +20,9 @@ export interface SaveBlob {
   savedAt?: number;
   heldJob?: JobId | null;
   ride?: { type: CarType; color: string; angle: number } | null;
+  peakWanted?: number;
+  stashUses?: number;
+  sportsUses?: number;
 }
 
 const defaults: SaveBlob = {
