@@ -112,6 +112,61 @@ describe("save persistence & engine integration wiring", () => {
     assert.equal(loaded?.stashUses, MAX_STASH_USES);
     assert.equal(loaded?.sportsUses, MAX_SPORTS_USES);
   });
+  it("validates field types in loadSave and falls back to defaults on damaged saves", () => {
+    const mem = new Map();
+    globalThis.localStorage = {
+      getItem: k => mem.get(k) ?? null,
+      setItem: (k, v) => mem.set(k, String(v)),
+      removeItem: k => mem.delete(k),
+    };
+    mem.set("ridgecity-save-v1", "null");
+    assert.equal(loadSave(), null);
+    mem.set("ridgecity-save-v1", "[1,2,3]");
+    assert.equal(loadSave(), null);
+    mem.set("ridgecity-save-v1", JSON.stringify({
+      version: 2,
+      cash: "oops",
+      jobId: 123,
+      jobProg: null,
+      wanted: "three",
+      x: null,
+      y: "here",
+      respect: {},
+      envelopes: null,
+      owned: "none",
+      difficulty: "extreme",
+      hour: null,
+      onClock: "yes",
+      savedAt: "now",
+      heldJob: 99,
+      ride: "coupe",
+      peakWanted: "max",
+      stashUses: null,
+      sportsUses: [],
+    }));
+    const safe = loadSave();
+    assert.ok(safe);
+    assert.equal(safe.cash, 0);
+    assert.equal(safe.jobId, "meet");
+    assert.equal(safe.jobProg, 0);
+    assert.equal(safe.wanted, 0);
+    assert.equal(safe.x, 2780);
+    assert.equal(safe.y, 2720);
+    assert.equal(safe.respect, 0);
+    assert.deepEqual(safe.envelopes, []);
+    assert.deepEqual(safe.owned, []);
+    assert.equal(safe.difficulty, "beginner");
+    assert.equal(safe.hour, 16);
+    assert.equal(safe.onClock, true);
+    assert.equal(safe.savedAt, undefined);
+    assert.equal(safe.heldJob, null);
+    assert.equal(safe.ride, null);
+    assert.equal(safe.peakWanted, undefined);
+    assert.equal(safe.stashUses, undefined);
+    assert.equal(safe.sportsUses, undefined);
+    mem.set("ridgecity-save-v1", JSON.stringify({ envelopes: [true, "false", {}, [], 1, false] }));
+    assert.deepEqual(loadSave()?.envelopes, [true, false, false, false, false, false]);
+  });
   it("sanitizes restored owned cars (validates type, hex color, finite clamped coords, cap)", () => {
     const restored = sanitizeOwnedCars(
       [

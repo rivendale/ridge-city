@@ -984,6 +984,7 @@ export function createGame(
   }
 
   function persist() {
+    if (!gameStarted) return;
     const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory);
     const ride = player.vehicle
       ? {
@@ -2356,8 +2357,8 @@ export function createGame(
   window.addEventListener("resize", onResize);
   canvas.addEventListener("pointerdown", onCanvasPointer);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) persist();
-    else resumeAudio();
+    if (document.hidden && gameStarted) persist();
+    else if (!document.hidden) resumeAudio();
     if (document.hidden) {
       held.clear();
       virtualHeld.clear();

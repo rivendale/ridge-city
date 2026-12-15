@@ -60,12 +60,66 @@ export function hasSave() {
   }
 }
 
+function finiteNum(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function optionalNonNegInt(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : undefined;
+}
+
 export function loadSave(): SaveBlob | null {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SaveBlob>;
-    return { ...defaults, ...parsed, version: SAVE_VERSION };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const p = parsed as Record<string, unknown>;
+    const jobId: JobId =
+      typeof p.jobId === "string" && VALID_JOB_IDS.has(p.jobId as JobId)
+        ? (p.jobId as JobId)
+        : defaults.jobId;
+    const difficulty: Difficulty =
+      p.difficulty === "beginner" || p.difficulty === "experienced"
+        ? p.difficulty
+        : defaults.difficulty;
+    const heldJob: JobId | null =
+      typeof p.heldJob === "string" && VALID_JOB_IDS.has(p.heldJob as JobId)
+        ? (p.heldJob as JobId)
+        : null;
+    let ride: SaveBlob["ride"] = null;
+    if (p.ride && typeof p.ride === "object" && !Array.isArray(p.ride)) {
+      const r = p.ride as Record<string, unknown>;
+      if (typeof r.type === "string" && VALID_CAR_TYPES.has(r.type as CarType)) {
+        ride = {
+          type: r.type as CarType,
+          color: typeof r.color === "string" ? r.color : "",
+          angle: finiteNum(r.angle, 0),
+          ...(typeof r.owned === "boolean" ? { owned: r.owned } : {}),
+        };
+      }
+    }
+    return {
+      version: SAVE_VERSION,
+      cash: Math.max(0, finiteNum(p.cash, defaults.cash)),
+      jobId,
+      jobProg: Math.max(0, Math.floor(finiteNum(p.jobProg, defaults.jobProg))),
+      wanted: Math.max(0, Math.min(5, Math.floor(finiteNum(p.wanted, defaults.wanted)))),
+      x: finiteNum(p.x, defaults.x),
+      y: finiteNum(p.y, defaults.y),
+      respect: Math.max(0, Math.floor(finiteNum(p.respect, defaults.respect))),
+      envelopes: Array.isArray(p.envelopes) ? p.envelopes.map((v) => v === true) : [],
+      owned: Array.isArray(p.owned) ? (p.owned as SaveBlob["owned"]) : [],
+      difficulty,
+      hour: finiteNum(p.hour, defaults.hour),
+      onClock: typeof p.onClock === "boolean" ? p.onClock : defaults.onClock,
+      savedAt: typeof p.savedAt === "number" && Number.isFinite(p.savedAt) ? p.savedAt : undefined,
+      heldJob,
+      ride,
+      peakWanted: optionalNonNegInt(p.peakWanted),
+      stashUses: optionalNonNegInt(p.stashUses),
+      sportsUses: optionalNonNegInt(p.sportsUses),
+    };
   } catch {
     return null;
   }
