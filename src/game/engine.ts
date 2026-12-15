@@ -60,7 +60,17 @@ import {
   unlockAudio,
   updateEngine,
 } from "./audio";
-import { hasSave, loadSave, loadSettings, writeSave, writeSettings, type SaveBlob } from "./save";
+import {
+  hasSave,
+  loadSave,
+  loadSettings,
+  normalizeSavedJob,
+  sanitizeOwnedCars,
+  VALID_CAR_TYPES,
+  writeSave,
+  writeSettings,
+  type SaveBlob,
+} from "./save";
 import {
   drawActors,
   drawHudNav,
@@ -625,7 +635,7 @@ export function createGame(
 
   function acceptRadio() {
     if (!radioOffer) return;
-    if (onClock && currentJob !== "radio" && JOB_ORDER.includes(currentJob)) heldStory = currentJob;
+    if (currentJob !== "radio" && JOB_ORDER.includes(currentJob)) heldStory = currentJob;
     radioKind = radioOffer;
     radioOffer = null;
     currentJob = "radio";
@@ -974,26 +984,34 @@ export function createGame(
   }
 
   function persist() {
+    const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory);
     const ride = player.vehicle
-      ? { type: player.vehicle.type, color: player.vehicle.color, angle: player.vehicle.angle }
+      ? {
+          type: player.vehicle.type,
+          color: player.vehicle.color,
+          angle: player.vehicle.angle,
+          owned: player.vehicle.owned,
+        }
       : null;
     lastSavedAt = Date.now();
     const blob: SaveBlob = {
       version: 2,
       cash: player.cash,
-      jobId: currentJob,
-      jobProg,
+      jobId: savedJob.jobId,
+      jobProg: savedJob.jobProg,
       wanted: player.wanted,
       x: player.x,
       y: player.y,
       respect: player.respect,
       envelopes: envelopes.map((e) => e.taken),
-      owned: parked.filter((p) => p.owned).map((p) => ({ type: p.type, color: p.color, x: p.x, y: p.y })),
+      owned: parked
+        .filter((p) => p.owned && p !== player.vehicle)
+        .map((p) => ({ type: p.type, color: p.color, x: p.x, y: p.y })),
       difficulty,
       hour,
-      onClock,
+      onClock: savedJob.onClock,
       savedAt: lastSavedAt,
-      heldJob: heldStory,
+      heldJob: savedJob.heldJob,
       ride,
       peakWanted,
       stashUses,
@@ -1030,25 +1048,60 @@ export function createGame(
     player.x = s.x;
     player.y = s.y;
     player.respect = s.respect;
-    currentJob = s.jobId;
-    jobProg = s.jobProg;
+    const normJob = normalizeSavedJob(s.jobId, s.onClock, s.jobProg, s.heldJob);
+    currentJob = normJob.jobId;
+    jobProg = normJob.jobProg;
     difficulty = s.difficulty;
     hour = s.hour;
-    onClock = s.onClock ?? s.jobId === "meet";
-    heldStory = s.heldJob ?? null;
+    onClock = normJob.onClock;
+    heldStory = normJob.heldJob;
+    radioKind = null;
+    radioClock = 0;
+    radioOffer = null;
+    fareRiding = false;
     lastSavedAt = s.savedAt ?? 0;
     s.envelopes.forEach((t, i) => {
       if (envelopes[i]) envelopes[i].taken = t;
     });
-    if (s.ride) {
-      const v = makeCar(player.x, player.y, s.ride.type, s.ride.angle, {
-        color: s.ride.color,
+    for (let i = parked.length - 1; i >= 0; i--) {
+      if (parked[i].owned) parked.splice(i, 1);
+    }
+    if (s.ride && VALID_CAR_TYPES.has(s.ride.type)) {
+      const rideAngle = Number.isFinite(s.ride.angle) ? s.ride.angle : 0;
+      const rideColor = typeof s.ride.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(s.ride.color) ? s.ride.color : undefined;
+      const v = makeCar(player.x, player.y, s.ride.type, rideAngle, {
+        ...(rideColor ? { color: rideColor } : {}),
         hot: true,
         taken: true,
+        owned: Boolean(s.ride.owned),
       });
       parked.push(v);
       player.vehicle = v;
       player.angle = v.angle;
+    }
+    let matchedLegacyRide = false;
+    for (const savedCar of sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h)) {
+      if (
+        !matchedLegacyRide &&
+        player.vehicle &&
+        !player.vehicle.owned &&
+        savedCar.type === player.vehicle.type &&
+        (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 4 || dist(savedCar.x, savedCar.y, player.x, player.y) < 4)
+      ) {
+        player.vehicle.owned = true;
+        matchedLegacyRide = true;
+        continue;
+      }
+      const restored = makeCar(savedCar.x, savedCar.y, savedCar.type, 0, {
+        ...(savedCar.color ? { color: savedCar.color } : {}),
+        owned: true,
+      });
+      resolveSolid(restored, 21);
+      if (resolveSolid(restored, 21)) {
+        restored.x = GARAGE_DROP.x + 60;
+        restored.y = GARAGE_DROP.y + 40;
+      }
+      parked.push(restored);
     }
     setWanted(s.wanted);
     peakWanted = s.wanted > 0 ? Math.max(s.wanted, s.peakWanted ?? 0) : 0;

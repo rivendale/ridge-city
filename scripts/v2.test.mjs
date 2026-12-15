@@ -5,7 +5,7 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CHEAT_SEQUENCES, isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES } from "../src/game/cheats.ts";
 import { computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "../src/game/driving.ts";
-import { loadSave, writeSave } from "../src/game/save.ts";
+import { loadSave, normalizeSavedJob, sanitizeOwnedCars, writeSave } from "../src/game/save.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const engineSrc = readFileSync(join(root, "src/game/engine.ts"), "utf8");
@@ -111,6 +111,43 @@ describe("save persistence & engine integration wiring", () => {
     assert.equal(loaded?.peakWanted, 3);
     assert.equal(loaded?.stashUses, MAX_STASH_USES);
     assert.equal(loaded?.sportsUses, MAX_SPORTS_USES);
+  });
+  it("sanitizes restored owned cars (validates type, hex color, finite clamped coords, cap)", () => {
+    const restored = sanitizeOwnedCars(
+      [
+        { type: "sport", color: "#d44b3e", x: 1200, y: 900 },
+        { type: "cop", color: "#ffffff", x: 100, y: 100 },
+        { type: "badtype", color: "#ffffff", x: 100, y: 100 },
+        { type: "coupe", color: "javascript:alert(1)", x: -50, y: 99999 },
+        { type: "sedan", color: "#123456", x: Number.NaN, y: 400 },
+      ],
+      4800,
+      3600,
+    );
+    assert.deepEqual(restored, [
+      { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
+      { type: "coupe", color: undefined, x: 22, y: 3420, rawX: -50, rawY: 99999 },
+    ]);
+  });
+  it("drops transient radio jobs on save/load and restores heldStory or done", () => {
+    assert.deepEqual(normalizeSavedJob("radio", true, 1, "shop2"), {
+      jobId: "shop2",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", true, 0, null), {
+      jobId: "done",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("boost2", true, 1, null), {
+      jobId: "boost2",
+      onClock: true,
+      jobProg: 1,
+      heldJob: null,
+    });
   });
   it("wires cheat gating, garage boost block, escape guard, and persistence inside engine.ts", () => {
     assert.match(engineSrc, /if \(!isCheatAllowedForJob\(currentJob\)\)/);
