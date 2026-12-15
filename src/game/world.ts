@@ -440,6 +440,7 @@ export function makeCar(x: number, y: number, type: CarType, angle = 0, extra?: 
     panic: 0,
     hot: false,
     slip: 0,
+    wantedStarAt: -1,
     ...extra,
   };
 }

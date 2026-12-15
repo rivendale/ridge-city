@@ -72,6 +72,8 @@ import {
 
 const STEP = 1 / 60;
 const WALK = 210;
+/** A police car may add at most one wanted star per this many seconds (1000 ms). */
+const WANTED_STAR_COOLDOWN_SEC = 1;
 const MOVE_UP = ["ArrowUp", "KeyW", "Numpad8"] as const;
 const MOVE_DOWN = ["ArrowDown", "KeyS", "Numpad2"] as const;
 const MOVE_LEFT = ["ArrowLeft", "KeyA", "Numpad4"] as const;
@@ -169,6 +171,7 @@ export function createGame(
   let hint = "";
   let lastTime = performance.now();
   let acc = 0;
+  let simTime = 0;
   let raf = 0;
   let running = true;
   let assets: Assets = { asphalt: null, grass: null, water: null, props: [], ready: false };
@@ -1317,6 +1320,7 @@ export function createGame(
     }
 
     hour = (hour + dt / 20) % 24;
+    simTime += dt;
     if (alarm) {
       alarm.t -= dt;
       if (alarm.t <= 0) {
@@ -1694,7 +1698,10 @@ export function createGame(
         if (player.vehicle && d < 30 && playerSpd > 130) {
           c.speed *= 0.25;
           player.vehicle.speed *= 0.82;
-          bumpWanted(Math.min(5, player.wanted + 1));
+          if (simTime - c.wantedStarAt >= WANTED_STAR_COOLDOWN_SEC) {
+            c.wantedStarAt = simTime;
+            bumpWanted(Math.min(5, player.wanted + 1));
+          }
           spoilFare(true);
           bang(0.3);
           emit(c.x, c.y, "#e23d3d", 10);
