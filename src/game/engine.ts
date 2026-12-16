@@ -2533,8 +2533,10 @@ export function createGame(
     },
   };
 
-  const qa = new URLSearchParams(window.location.search);
-  if (qa.get("qa") === "1") clockIn("beginner", false);
+  if (import.meta.env.DEV) {
+    const qa = new URLSearchParams(window.location.search);
+    if (qa.get("qa") === "1") clockIn("beginner", false);
+  }
 
   onHud(snapshot());
   return api;
