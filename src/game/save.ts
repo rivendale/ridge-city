@@ -19,7 +19,10 @@ export interface SaveBlob {
   onClock?: boolean;
   savedAt?: number;
   heldJob?: JobId | null;
-  ride?: { type: CarType; color: string; angle: number } | null;
+  ride?: { type: CarType; color: string; angle: number; owned?: boolean } | null;
+  peakWanted?: number;
+  stashUses?: number;
+  sportsUses?: number;
 }
 
 const defaults: SaveBlob = {
@@ -57,12 +60,66 @@ export function hasSave() {
   }
 }
 
+function finiteNum(v: unknown, fallback: number): number {
+  return typeof v === "number" && Number.isFinite(v) ? v : fallback;
+}
+
+function optionalNonNegInt(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : undefined;
+}
+
 export function loadSave(): SaveBlob | null {
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<SaveBlob>;
-    return { ...defaults, ...parsed, version: SAVE_VERSION };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const p = parsed as Record<string, unknown>;
+    const jobId: JobId =
+      typeof p.jobId === "string" && VALID_JOB_IDS.has(p.jobId as JobId)
+        ? (p.jobId as JobId)
+        : defaults.jobId;
+    const difficulty: Difficulty =
+      p.difficulty === "beginner" || p.difficulty === "experienced"
+        ? p.difficulty
+        : defaults.difficulty;
+    const heldJob: JobId | null =
+      typeof p.heldJob === "string" && VALID_JOB_IDS.has(p.heldJob as JobId)
+        ? (p.heldJob as JobId)
+        : null;
+    let ride: SaveBlob["ride"] = null;
+    if (p.ride && typeof p.ride === "object" && !Array.isArray(p.ride)) {
+      const r = p.ride as Record<string, unknown>;
+      if (typeof r.type === "string" && VALID_CAR_TYPES.has(r.type as CarType)) {
+        ride = {
+          type: r.type as CarType,
+          color: typeof r.color === "string" ? r.color : "",
+          angle: finiteNum(r.angle, 0),
+          ...(typeof r.owned === "boolean" ? { owned: r.owned } : {}),
+        };
+      }
+    }
+    return {
+      version: SAVE_VERSION,
+      cash: Math.max(0, finiteNum(p.cash, defaults.cash)),
+      jobId,
+      jobProg: Math.max(0, Math.floor(finiteNum(p.jobProg, defaults.jobProg))),
+      wanted: Math.max(0, Math.min(5, Math.floor(finiteNum(p.wanted, defaults.wanted)))),
+      x: finiteNum(p.x, defaults.x),
+      y: finiteNum(p.y, defaults.y),
+      respect: Math.max(0, Math.floor(finiteNum(p.respect, defaults.respect))),
+      envelopes: Array.isArray(p.envelopes) ? p.envelopes.map((v) => v === true) : [],
+      owned: Array.isArray(p.owned) ? (p.owned as SaveBlob["owned"]) : [],
+      difficulty,
+      hour: finiteNum(p.hour, defaults.hour),
+      onClock: typeof p.onClock === "boolean" ? p.onClock : defaults.onClock,
+      savedAt: typeof p.savedAt === "number" && Number.isFinite(p.savedAt) ? p.savedAt : undefined,
+      heldJob,
+      ride,
+      peakWanted: optionalNonNegInt(p.peakWanted),
+      stashUses: optionalNonNegInt(p.stashUses),
+      sportsUses: optionalNonNegInt(p.sportsUses),
+    };
   } catch {
     return null;
   }
@@ -74,6 +131,59 @@ export function writeSave(blob: SaveBlob) {
   } catch {
     /* private mode */
   }
+}
+
+export const VALID_OWNED_CAR_TYPES = new Set<CarType>(["compact", "coupe", "sedan", "van", "sport", "taxi"]);
+export const VALID_CAR_TYPES = new Set<CarType>(["compact", "coupe", "sedan", "van", "sport", "taxi", "cop"]);
+const VALID_JOB_IDS = new Set<JobId>(["meet", "boost1", "shop1", "boost2", "shop2", "evade", "taxi", "finale", "radio", "done"]);
+const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+
+export interface RestoredOwnedCar {
+  type: CarType;
+  color?: string;
+  x: number;
+  y: number;
+  rawX: number;
+  rawY: number;
+}
+
+export function sanitizeOwnedCars(
+  raw: unknown,
+  worldW: number,
+  worldH: number,
+): RestoredOwnedCar[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RestoredOwnedCar[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (typeof rec.type !== "string" || !VALID_OWNED_CAR_TYPES.has(rec.type as CarType)) continue;
+    if (typeof rec.x !== "number" || !Number.isFinite(rec.x)) continue;
+    if (typeof rec.y !== "number" || !Number.isFinite(rec.y)) continue;
+    const x = Math.max(22, Math.min(worldW - 22, rec.x));
+    const y = Math.max(22, Math.min(worldH - 180, rec.y));
+    const color = typeof rec.color === "string" && HEX_COLOR_RE.test(rec.color) ? rec.color : undefined;
+    out.push({ type: rec.type as CarType, color, x, y, rawX: rec.x, rawY: rec.y });
+  }
+  return out;
+}
+
+export function normalizeSavedJob(
+  jobId: unknown,
+  onClock: boolean | undefined,
+  jobProg: unknown,
+  heldJob: unknown,
+): { jobId: JobId; onClock: boolean; jobProg: number; heldJob: JobId | null } {
+  const validJob: JobId = typeof jobId === "string" && VALID_JOB_IDS.has(jobId as JobId) ? (jobId as JobId) : "meet";
+  const validHeld: JobId | null =
+    typeof heldJob === "string" && VALID_JOB_IDS.has(heldJob as JobId) && heldJob !== "radio"
+      ? (heldJob as JobId)
+      : null;
+  if (validJob === "radio") {
+    return { jobId: validHeld ?? "done", onClock: false, jobProg: 0, heldJob: null };
+  }
+  const prog = typeof jobProg === "number" && Number.isFinite(jobProg) ? Math.max(0, Math.floor(jobProg)) : 0;
+  return { jobId: validJob, onClock: onClock ?? validJob === "meet", jobProg: prog, heldJob: validHeld };
 }
 
 export function clearSave() {

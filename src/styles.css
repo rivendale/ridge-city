@@ -761,3 +761,46 @@ canvas#game {
 @media (prefers-reduced-motion: reduce) {
   .nav-arrow.nav-pulse { animation: none; }
 }
+
+.drift-meter,
+.mode-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  font: 800 13px var(--font-display);
+  letter-spacing: 0.08em;
+}
+
+.drift-meter,
+.mode-badges span {
+  padding: 4px 8px;
+  background: rgba(8, 12, 16, 0.88);
+  border-radius: var(--radius-sm);
+  color: #ffb837;
+}
+
+.drift-meter.ready,
+.mode-badges .badge-turbo {
+  color: #52faff;
+}
+
+.mode-badges .badge-silly {
+  color: #ffb837;
+}
+
+.drift-meter div {
+  width: 84px;
+  height: 5px;
+  background: #36424b;
+  overflow: hidden;
+  border-radius: 3px;
+}
+
+.drift-meter span {
+  display: block;
+  height: 100%;
+  background: currentColor;
+  transform-origin: left;
+  transition: transform 80ms linear;
+}
