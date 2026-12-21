@@ -143,20 +143,22 @@ export function drawCar(
       ctx.closePath();
       ctx.fill();
 
-      const bulb = ctx.createRadialGradient(w / 2 + 1, ly, 0.5, w / 2 + 1, ly, 5);
-      bulb.addColorStop(0, `rgba(255, 246, 210, ${Math.min(0.85, lightSpec.headlightAlpha * 1.4).toFixed(3)})`);
-      bulb.addColorStop(1, "rgba(255, 246, 210, 0)");
-      ctx.fillStyle = bulb;
+      ctx.fillStyle = `rgba(255, 246, 210, ${(lightSpec.headlightAlpha * 0.45).toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(w / 2 + 1, ly, 5, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = `rgba(255, 248, 224, ${Math.min(0.85, lightSpec.headlightAlpha * 1.1).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(w / 2 + 1, ly, 2.6, 0, Math.PI * 2);
+      ctx.fill();
 
-      const tail = ctx.createRadialGradient(-w / 2 - 1, ly, 0.5, -w / 2 - 1, ly, lightSpec.taillightRadius);
-      tail.addColorStop(0, `rgba(255, 62, 48, ${lightSpec.taillightAlpha.toFixed(3)})`);
-      tail.addColorStop(1, "rgba(255, 62, 48, 0)");
-      ctx.fillStyle = tail;
+      ctx.fillStyle = `rgba(255, 62, 48, ${(lightSpec.taillightAlpha * 0.35).toFixed(3)})`;
       ctx.beginPath();
       ctx.arc(-w / 2 - 1, ly, lightSpec.taillightRadius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = `rgba(255, 76, 58, ${(lightSpec.taillightAlpha * 0.72).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(-w / 2 - 1, ly, lightSpec.taillightRadius * 0.5, 0, Math.PI * 2);
       ctx.fill();
     }
   }
@@ -493,6 +495,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   const night = computeNightFactor(s.hour);
   for (let x = 0; x < WORLD.w; x += STEP) {
     for (let y = 0; y < WORLD.h; y += STEP) {
+      if (x < 10 || y < 10) continue;
       if (!inView(x - 20, y - 20, ROAD + 40, ROAD + 40)) continue;
       const poolX = x + 30;
       const poolY = y + 30;
@@ -503,14 +506,12 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
       ctx.beginPath();
       ctx.arc(poolX, poolY, 76, 0, Math.PI * 2);
       ctx.fill();
-      if (x >= 10 && y >= 10) {
-        ctx.fillStyle = "#22262c";
-        ctx.fillRect(x - 7, y - 16, 4, 14);
-        ctx.fillStyle = "#f0cf7b";
-        ctx.beginPath();
-        ctx.arc(x - 5, y - 16, 3.8, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      ctx.fillStyle = "#22262c";
+      ctx.fillRect(x - 7, y - 16, 4, 14);
+      ctx.fillStyle = "#f0cf7b";
+      ctx.beginPath();
+      ctx.arc(x - 5, y - 16, 3.8, 0, Math.PI * 2);
+      ctx.fill();
     }
   }
 
@@ -674,10 +675,15 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
     ctx.strokeRect(-6, -4, 12, 8);
     ctx.restore();
   }
+  const left = s.camera.x - 140;
+  const top = s.camera.y - 140;
+  const right = s.camera.x + s.vs.w + 140;
+  const bot = s.camera.y + s.vs.h + 140;
+  const inView = (x: number, y: number) => x >= left && x <= right && y >= top && y <= bot;
   const night = computeNightFactor(s.hour);
-  for (const v of s.parked) if (!v.taken) drawCar(ctx, v, false, now, false, { active: false, night });
-  for (const t of s.traffic) if (t.alive) drawCar(ctx, t, false, now, false, { active: true, night });
-  for (const c of s.cops) if (c.alive) drawCar(ctx, c, s.player.wanted > 0, now, false, { active: true, night });
+  for (const v of s.parked) if (!v.taken && inView(v.x, v.y)) drawCar(ctx, v, false, now, false, { active: false, night });
+  for (const t of s.traffic) if (t.alive && inView(t.x, t.y)) drawCar(ctx, t, false, now, false, { active: true, night });
+  for (const c of s.cops) if (c.alive && inView(c.x, c.y)) drawCar(ctx, c, s.player.wanted > 0, now, false, { active: true, night });
   for (const p of s.peds) drawPerson(ctx, p.x, p.y, p.wander, p.color, p.kind, p.down);
   const player = s.player;
   if (player.vehicle) {

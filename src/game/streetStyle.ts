@@ -37,44 +37,56 @@ export function computeIntersectionCrosswalks(
   worldW = 4800,
   worldH = 3600,
 ): Rect[] {
+  if (roadWidth <= 0 || worldW <= 0 || worldH <= 0) return [];
   const rects: Rect[] = [];
   const barW = 8;
   const barLen = 13;
   const gapFromBox = 3;
-  const offsets = [8, 26, 44, 62, 80];
+  const margin = Math.min(8, Math.max(0, Math.floor((roadWidth - barW) / 2)));
+  const span = Math.max(barW, roadWidth - margin * 2);
+  const count = Math.max(1, Math.floor((span - barW) / 18) + 1);
+  const stepPitch = count > 1 ? (span - barW) / (count - 1) : 0;
+  const offsets: number[] = [];
+  for (let i = 0; i < count; i++) {
+    offsets.push(Math.round(margin + i * stepPitch));
+  }
 
   const northY = iy - gapFromBox - barLen;
-  if (northY >= 0) {
+  if (northY >= 0 && northY + barLen <= worldH) {
     for (const off of offsets) {
-      if (ix + off + barW <= worldW) {
-        rects.push({ x: ix + off, y: northY, w: barW, h: barLen });
+      const sx = ix + off;
+      if (sx >= 0 && sx + barW <= worldW) {
+        rects.push({ x: sx, y: northY, w: barW, h: barLen });
       }
     }
   }
 
   const southY = iy + roadWidth + gapFromBox;
-  if (southY + barLen <= worldH) {
+  if (southY >= 0 && southY + barLen <= worldH) {
     for (const off of offsets) {
-      if (ix + off + barW <= worldW) {
-        rects.push({ x: ix + off, y: southY, w: barW, h: barLen });
+      const sx = ix + off;
+      if (sx >= 0 && sx + barW <= worldW) {
+        rects.push({ x: sx, y: southY, w: barW, h: barLen });
       }
     }
   }
 
   const westX = ix - gapFromBox - barLen;
-  if (westX >= 0) {
+  if (westX >= 0 && westX + barLen <= worldW) {
     for (const off of offsets) {
-      if (iy + off + barW <= worldH) {
-        rects.push({ x: westX, y: iy + off, w: barLen, h: barW });
+      const sy = iy + off;
+      if (sy >= 0 && sy + barW <= worldH) {
+        rects.push({ x: westX, y: sy, w: barLen, h: barW });
       }
     }
   }
 
   const eastX = ix + roadWidth + gapFromBox;
-  if (eastX + barLen <= worldW) {
+  if (eastX >= 0 && eastX + barLen <= worldW) {
     for (const off of offsets) {
-      if (iy + off + barW <= worldH) {
-        rects.push({ x: eastX, y: iy + off, w: barLen, h: barW });
+      const sy = iy + off;
+      if (sy >= 0 && sy + barW <= worldH) {
+        rects.push({ x: eastX, y: sy, w: barLen, h: barW });
       }
     }
   }
@@ -89,6 +101,7 @@ export function computeRoadBlockSegments(
   roadWidth = 96,
   inset = 0,
 ): [number, number][] {
+  if (step <= 0 || totalLength <= 0) return [];
   const spans: [number, number][] = [];
   for (let pos = 0; pos < totalLength; pos += step) {
     const start = pos + roadWidth + inset;

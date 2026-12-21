@@ -19,9 +19,20 @@ describe("street contrast & vehicle lighting helpers", () => {
     const originCorner = computeIntersectionCrosswalks(0, 0, 96, 4800, 3600);
     assert.equal(originCorner.length, 10, "origin intersection skips negative north/west approaches");
     assert.ok(originCorner.every((r) => r.x >= 0 && r.y >= 0));
+
+    const farCorner = computeIntersectionCrosswalks(4400, 3200, 96, 4496, 3296);
+    assert.equal(farCorner.length, 10, "east/south world edge clips out-of-bounds approaches");
+    assert.ok(farCorner.every((r) => r.x + r.w <= 4496 && r.y + r.h <= 3296));
+
+    const negCorner = computeIntersectionCrosswalks(-20, -20, 96, 4800, 3600);
+    assert.ok(negCorner.every((r) => r.x >= 0 && r.y >= 0));
   });
 
   it("breaks road spans cleanly between intersections and stops centerlines before crosswalks", () => {
+    assert.deepEqual(computeRoadBlockSegments(1200, 0, 96, 0), []);
+    assert.deepEqual(computeRoadBlockSegments(1200, -400, 96, 0), []);
+    assert.deepEqual(computeRoadBlockSegments(0, 400, 96, 0), []);
+
     const curbSpans = computeRoadBlockSegments(1200, 400, 96, 0);
     assert.deepEqual(curbSpans, [
       [96, 400],
@@ -35,6 +46,15 @@ describe("street contrast & vehicle lighting helpers", () => {
       [516, 780],
       [916, 1180],
     ]);
+
+    const crosswalks = computeIntersectionCrosswalks(400, 400, 96, 1200, 1200);
+    for (const [s, e] of lineSpans) {
+      for (const r of crosswalks) {
+        if (r.y >= 400 && r.y + r.h <= 496) {
+          assert.equal(e > r.x && s < r.x + r.w, false, "centerline must stay disjoint from crosswalks");
+        }
+      }
+    }
   });
 
   it("scales vehicle headlight and taillight specs by occupancy, braking, and time of day", () => {
