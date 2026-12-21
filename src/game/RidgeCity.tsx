@@ -324,6 +324,15 @@ export function RidgeCity() {
             <p className="fine">
               Sound and radio are on. Settings turns them off. WASD, arrows, or numpad to drive. Esc pauses.
             </p>
+            <p className="legal-links">
+              <a href="https://icf.games/privacy" target="_blank" rel="noopener noreferrer">
+                Privacy
+              </a>
+              <span aria-hidden="true"> · </span>
+              <a href="https://icf.games/tos" target="_blank" rel="noopener noreferrer">
+                Terms
+              </a>
+            </p>
           </div>
         </div>
       )}

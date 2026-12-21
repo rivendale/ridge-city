@@ -433,6 +433,25 @@ canvas#game {
   line-height: 1.4;
 }
 
+.legal-links {
+  margin-top: 8px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--color-muted);
+  pointer-events: auto;
+}
+
+.legal-links a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.legal-links a:hover,
+.legal-links a:focus-visible {
+  color: var(--color-fg);
+}
+
 .settings {
   display: flex;
   flex-wrap: wrap;
