@@ -8,6 +8,13 @@ import type {
   Skid,
   Vehicle,
 } from "./types";
+import {
+  STREET_COLORS,
+  computeIntersectionCrosswalks,
+  computeNightFactor,
+  computeRoadBlockSegments,
+  computeVehicleLightSpec,
+} from "./streetStyle";
 import { CHOP_SHOP, DISTRICTS, DOCK_RAMP, GARAGE_BAY, GARAGE_DROP, MOTEL, PAY_SPRAY, PIER_DROP, ROAD, STEP, WORLD, hash, inGaragePark } from "./world";
 
 export interface DrawState {
@@ -93,13 +100,66 @@ function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
   ctx.closePath();
 }
 
-export function drawCar(ctx: CanvasRenderingContext2D, c: Vehicle, siren: boolean, now: number, boosting = false) {
+export interface CarLightOptions {
+  active?: boolean;
+  isPlayer?: boolean;
+  night?: number;
+}
+
+export function drawCar(
+  ctx: CanvasRenderingContext2D,
+  c: Vehicle,
+  siren: boolean,
+  now: number,
+  boosting = false,
+  lightOpts?: CarLightOptions,
+) {
   const w = c.w;
   const h = c.h;
   const type = c.type;
   ctx.save();
   ctx.translate(c.x, c.y);
   ctx.rotate(c.angle);
+  const lightSpec = computeVehicleLightSpec({
+    isPlayer: !!lightOpts?.isPlayer,
+    active: !!lightOpts?.active,
+    speed: c.speed,
+    panic: c.panic,
+    night: lightOpts?.night ?? 0,
+  });
+  if (lightSpec.headlightAlpha > 0) {
+    const offsets = [-h * 0.28, h * 0.28];
+    for (const ly of offsets) {
+      const beam = ctx.createLinearGradient(w / 2 - 1, ly, w / 2 + lightSpec.beamLength, ly);
+      beam.addColorStop(0, `rgba(255, 238, 184, ${lightSpec.headlightAlpha.toFixed(3)})`);
+      beam.addColorStop(0.55, `rgba(255, 232, 168, ${(lightSpec.headlightAlpha * 0.34).toFixed(3)})`);
+      beam.addColorStop(1, "rgba(255, 232, 168, 0)");
+      ctx.fillStyle = beam;
+      ctx.beginPath();
+      ctx.moveTo(w / 2 - 1, ly - 2.2);
+      ctx.lineTo(w / 2 + lightSpec.beamLength, ly - lightSpec.beamSpread);
+      ctx.lineTo(w / 2 + lightSpec.beamLength, ly + lightSpec.beamSpread);
+      ctx.lineTo(w / 2 - 1, ly + 2.2);
+      ctx.closePath();
+      ctx.fill();
+
+      const bulb = ctx.createRadialGradient(w / 2 + 1, ly, 0.5, w / 2 + 1, ly, 5);
+      bulb.addColorStop(0, `rgba(255, 246, 210, ${Math.min(0.85, lightSpec.headlightAlpha * 1.4).toFixed(3)})`);
+      bulb.addColorStop(1, "rgba(255, 246, 210, 0)");
+      ctx.fillStyle = bulb;
+      ctx.beginPath();
+      ctx.arc(w / 2 + 1, ly, 5, 0, Math.PI * 2);
+      ctx.fill();
+
+      const tail = ctx.createRadialGradient(-w / 2 - 1, ly, 0.5, -w / 2 - 1, ly, lightSpec.taillightRadius);
+      tail.addColorStop(0, `rgba(255, 62, 48, ${lightSpec.taillightAlpha.toFixed(3)})`);
+      tail.addColorStop(1, "rgba(255, 62, 48, 0)");
+      ctx.fillStyle = tail;
+      ctx.beginPath();
+      ctx.arc(-w / 2 - 1, ly, lightSpec.taillightRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
   if (siren && !c.block && (c.distracted ?? 0) <= 0) {
     const beam = ctx.createLinearGradient(w / 2, 0, 150, 0);
     beam.addColorStop(0, Math.sin(now / 180) > 0 ? "rgba(255,68,85,.26)" : "rgba(80,162,255,.28)");
@@ -130,9 +190,9 @@ export function drawCar(ctx: CanvasRenderingContext2D, c: Vehicle, siren: boolea
     }
     ctx.restore();
   }
-  ctx.fillStyle = "rgba(0,0,0,0.38)";
+  ctx.fillStyle = "rgba(0,0,0,0.46)";
   ctx.beginPath();
-  ctx.ellipse(1.5, 2.5, w * 0.48, h * 0.46, 0, 0, Math.PI * 2);
+  ctx.ellipse(1.5, 2.5, w * 0.49, h * 0.47, 0, 0, Math.PI * 2);
   ctx.fill();
   const rad = type === "sport" ? 4.2 : type === "van" ? 2.2 : 3;
   const ww = Math.max(5.5, w * 0.2);
@@ -158,12 +218,12 @@ export function drawCar(ctx: CanvasRenderingContext2D, c: Vehicle, siren: boolea
   ctx.fill();
   ctx.fillStyle = "rgba(210, 228, 240, 0.22)";
   ctx.fillRect(cabinX - cabinW / 2 + 1, -h / 2 + 2.2, Math.max(3, cabinW * 0.32), h - 4.4);
-  ctx.fillStyle = "#efe4b4";
+  ctx.fillStyle = lightSpec.headlightAlpha > 0 ? "#fff4cc" : "#d9cfa0";
   ctx.fillRect(w / 2 - 3.2, -h / 2 + 1.8, 3.2, 3.4);
   ctx.fillRect(w / 2 - 3.2, h / 2 - 5.2, 3.2, 3.4);
-  ctx.fillStyle = "#b83a32";
-  ctx.fillRect(-w / 2, -h / 2 + 1.8, 2.4, 3.4);
-  ctx.fillRect(-w / 2, h / 2 - 5.2, 2.4, 3.4);
+  ctx.fillStyle = lightSpec.braking ? "#ff5a4a" : lightSpec.taillightAlpha > 0 ? "#df443a" : "#9c322b";
+  ctx.fillRect(-w / 2, -h / 2 + 1.8, 2.6, 3.4);
+  ctx.fillRect(-w / 2, h / 2 - 5.2, 2.6, 3.4);
   if (c.panic > 0 && c.traffic) {
     ctx.fillStyle = "#ff4a3a";
     ctx.fillRect(-w / 2 - 1.2, -h / 2 + 1.4, 4, 4.2);
@@ -258,13 +318,6 @@ function drawPerson(
   ctx.restore();
 }
 
-function nightFactor(hour: number) {
-  if (hour > 20 || hour < 6) return 0.72;
-  if (hour > 18) return (hour - 18) / 2 * 0.72;
-  if (hour < 8) return (8 - hour) / 2 * 0.72;
-  return 0;
-}
-
 export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: Assets) {
   const { vs, camera } = s;
   const left = camera.x;
@@ -303,6 +356,27 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   ctx.fillStyle = "#1c3c44";
   ctx.fillRect(0, WORLD.h - 170, WORLD.w, 10);
 
+  // Sidewalk aprons under roads so intersections stay free of cross-curb lines.
+  ctx.fillStyle = STREET_COLORS.sidewalkOuter;
+  for (let x = 0; x < WORLD.w; x += STEP) {
+    if (x + ROAD + 12 < left || x - 12 > right) continue;
+    ctx.fillRect(x - 11, 0, ROAD + 22, WORLD.h);
+  }
+  for (let y = 0; y < WORLD.h; y += STEP) {
+    if (y + ROAD + 12 < top || y - 12 > bot) continue;
+    ctx.fillRect(0, y - 11, WORLD.w, ROAD + 22);
+  }
+  ctx.fillStyle = STREET_COLORS.sidewalk;
+  for (let x = 0; x < WORLD.w; x += STEP) {
+    if (x + ROAD + 10 < left || x - 10 > right) continue;
+    ctx.fillRect(x - 9, 0, ROAD + 18, WORLD.h);
+  }
+  for (let y = 0; y < WORLD.h; y += STEP) {
+    if (y + ROAD + 10 < top || y - 10 > bot) continue;
+    ctx.fillRect(0, y - 9, WORLD.w, ROAD + 18);
+  }
+  ctx.fillRect(0, WORLD.h - 258, WORLD.w, 96);
+
   if (assets.asphalt) {
     ctx.save();
     ctx.fillStyle = assets.asphalt;
@@ -311,55 +385,28 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     ctx.fillRect(0, WORLD.h - 250, WORLD.w, 88);
     ctx.restore();
   } else {
-    for (let x = 0; x < WORLD.w; x += STEP) {
-      ctx.fillStyle = "#4a4240";
-      ctx.fillRect(x - 8, 0, ROAD + 16, WORLD.h);
-      ctx.fillStyle = "#3a4148";
-      ctx.fillRect(x, 0, ROAD, WORLD.h);
-    }
-    for (let y = 0; y < WORLD.h; y += STEP) {
-      ctx.fillStyle = "#4a4240";
-      ctx.fillRect(0, y - 8, WORLD.w, ROAD + 16);
-      ctx.fillStyle = "#3a4148";
-      ctx.fillRect(0, y, WORLD.w, ROAD);
-    }
+    ctx.fillStyle = "#323940";
+    for (let x = 0; x < WORLD.w; x += STEP) ctx.fillRect(x, 0, ROAD, WORLD.h);
+    for (let y = 0; y < WORLD.h; y += STEP) ctx.fillRect(0, y, WORLD.w, ROAD);
+    ctx.fillRect(0, WORLD.h - 250, WORLD.w, 88);
   }
 
-  ctx.fillStyle = "#4a4240";
+  ctx.fillStyle = STREET_COLORS.asphaltGlaze;
   for (let x = 0; x < WORLD.w; x += STEP) {
-    ctx.fillRect(x - 6, 0, 6, WORLD.h);
-    ctx.fillRect(x + ROAD, 0, 6, WORLD.h);
+    if (x + ROAD < left || x > right) continue;
+    ctx.fillRect(x, Math.max(0, top - 20), ROAD, Math.min(WORLD.h, bot + 20) - Math.max(0, top - 20));
   }
   for (let y = 0; y < WORLD.h; y += STEP) {
-    ctx.fillRect(0, y - 6, WORLD.w, 6);
-    ctx.fillRect(0, y + ROAD, WORLD.w, 6);
+    if (y + ROAD < top || y > bot) continue;
+    ctx.fillRect(Math.max(0, left - 20), y, Math.min(WORLD.w, right + 20) - Math.max(0, left - 20), ROAD);
   }
-
-  ctx.strokeStyle = "#c9a227";
-  ctx.lineWidth = 2;
-  ctx.setLineDash([16, 14]);
-  for (let x = 0; x < WORLD.w; x += STEP) {
-    if (x + 48 < left - 20 || x > right + 20) continue;
-    ctx.beginPath();
-    ctx.moveTo(x + 48, Math.max(0, top - 20));
-    ctx.lineTo(x + 48, Math.min(WORLD.h, bot + 20));
-    ctx.stroke();
-  }
-  for (let y = 0; y < WORLD.h; y += STEP) {
-    if (y + 48 < top - 20 || y > bot + 20) continue;
-    ctx.beginPath();
-    ctx.moveTo(Math.max(0, left - 20), y + 48);
-    ctx.lineTo(Math.min(WORLD.w, right + 20), y + 48);
-    ctx.stroke();
-  }
-  ctx.setLineDash([]);
 
   const DISTRICT_WASH: Record<string, string> = {
-    HEIGHTS: "rgba(52, 82, 42, 0.16)",
-    WESTSIDE: "rgba(78, 58, 36, 0.12)",
-    DOWNTOWN: "rgba(16, 24, 38, 0.2)",
-    "EAST END": "rgba(48, 40, 56, 0.1)",
-    DOCKS: "rgba(28, 50, 56, 0.18)",
+    HEIGHTS: "rgba(52, 82, 42, 0.14)",
+    WESTSIDE: "rgba(78, 58, 36, 0.1)",
+    DOWNTOWN: "rgba(16, 24, 38, 0.18)",
+    "EAST END": "rgba(48, 40, 56, 0.08)",
+    DOCKS: "rgba(28, 50, 56, 0.16)",
   };
   for (const d of DISTRICTS) {
     if (d.x + d.w < left || d.x > right || d.y + d.h < top || d.y > bot) continue;
@@ -367,14 +414,68 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     ctx.fillRect(d.x, d.y, d.w, d.h);
   }
 
-  ctx.fillStyle = "#d8dde2";
+  const vCurbSpans = computeRoadBlockSegments(WORLD.h, STEP, ROAD, 0);
+  const hCurbSpans = computeRoadBlockSegments(WORLD.w, STEP, ROAD, 0);
+  for (let x = 0; x < WORLD.w; x += STEP) {
+    if (x + ROAD + 4 < left || x - 4 > right) continue;
+    for (const [y0, y1] of vCurbSpans) {
+      if (y1 < top - 20 || y0 > bot + 20) continue;
+      ctx.fillStyle = STREET_COLORS.curbHighlight;
+      ctx.fillRect(x - 2, y0, 2, y1 - y0);
+      ctx.fillRect(x + ROAD, y0, 2, y1 - y0);
+      ctx.fillStyle = STREET_COLORS.gutterShadow;
+      ctx.fillRect(x, y0, 2, y1 - y0);
+      ctx.fillRect(x + ROAD - 2, y0, 2, y1 - y0);
+    }
+  }
+  for (let y = 0; y < WORLD.h; y += STEP) {
+    if (y + ROAD + 4 < top || y - 4 > bot) continue;
+    for (const [x0, x1] of hCurbSpans) {
+      if (x1 < left - 20 || x0 > right + 20) continue;
+      ctx.fillStyle = STREET_COLORS.curbHighlight;
+      ctx.fillRect(x0, y - 2, x1 - x0, 2);
+      ctx.fillRect(x0, y + ROAD, x1 - x0, 2);
+      ctx.fillStyle = STREET_COLORS.gutterShadow;
+      ctx.fillRect(x0, y, x1 - x0, 2);
+      ctx.fillRect(x0, y + ROAD - 2, x1 - x0, 2);
+    }
+  }
+
+  const vLineSpans = computeRoadBlockSegments(WORLD.h, STEP, ROAD, 20);
+  const hLineSpans = computeRoadBlockSegments(WORLD.w, STEP, ROAD, 20);
+  ctx.strokeStyle = STREET_COLORS.centerline;
+  ctx.lineWidth = 2;
+  ctx.setLineDash([14, 14]);
+  for (let x = 0; x < WORLD.w; x += STEP) {
+    if (x + 48 < left - 20 || x > right + 20) continue;
+    for (const [y0, y1] of vLineSpans) {
+      if (y1 < top - 20 || y0 > bot + 20) continue;
+      ctx.beginPath();
+      ctx.moveTo(x + 48, Math.max(y0, top - 20));
+      ctx.lineTo(x + 48, Math.min(y1, bot + 20));
+      ctx.stroke();
+    }
+  }
+  for (let y = 0; y < WORLD.h; y += STEP) {
+    if (y + 48 < top - 20 || y > bot + 20) continue;
+    for (const [x0, x1] of hLineSpans) {
+      if (x1 < left - 20 || x0 > right + 20) continue;
+      ctx.beginPath();
+      ctx.moveTo(Math.max(x0, left - 20), y + 48);
+      ctx.lineTo(Math.min(x1, right + 20), y + 48);
+      ctx.stroke();
+    }
+  }
+  ctx.setLineDash([]);
+
   for (let x = 0; x < WORLD.w; x += STEP) {
     for (let y = 0; y < WORLD.h; y += STEP) {
-      if (!inView(x, y, 96, 96)) continue;
-      for (let i = 0; i < 5; i++) {
-        ctx.fillRect(x + 8 + i * 16, y + 2, 10, 6);
-        ctx.fillRect(x + 2, y + 8 + i * 16, 6, 10);
-      }
+      if (!inView(x - 20, y - 20, ROAD + 40, ROAD + 40)) continue;
+      const stripes = computeIntersectionCrosswalks(x, y, ROAD, WORLD.w, WORLD.h);
+      ctx.fillStyle = STREET_COLORS.crosswalkShadow;
+      for (const r of stripes) ctx.fillRect(r.x + 1, r.y + 1, r.w, r.h);
+      ctx.fillStyle = STREET_COLORS.crosswalkPaint;
+      for (const r of stripes) ctx.fillRect(r.x, r.y, r.w, r.h);
     }
   }
 
@@ -389,23 +490,27 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     ctx.restore();
   }
 
-  const night = nightFactor(s.hour);
+  const night = computeNightFactor(s.hour);
   for (let x = 0; x < WORLD.w; x += STEP) {
     for (let y = 0; y < WORLD.h; y += STEP) {
-      if (!inView(x, y, 96, 96)) continue;
-      const g = ctx.createRadialGradient(x + 48, y + 48, 4, x + 48, y + 48, 70);
-      g.addColorStop(0, `rgba(232,196,110,${0.16 + night * 0.35})`);
+      if (!inView(x - 20, y - 20, ROAD + 40, ROAD + 40)) continue;
+      const poolX = x + 30;
+      const poolY = y + 30;
+      const g = ctx.createRadialGradient(poolX, poolY, 4, poolX, poolY, 76);
+      g.addColorStop(0, `rgba(232,196,110,${0.14 + night * 0.34})`);
       g.addColorStop(1, "rgba(232,196,110,0)");
       ctx.fillStyle = g;
       ctx.beginPath();
-      ctx.arc(x + 48, y + 48, 70, 0, Math.PI * 2);
+      ctx.arc(poolX, poolY, 76, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = "#2a2418";
-      ctx.fillRect(x + 44, y + 20, 5, 28);
-      ctx.fillStyle = "#e8c46e";
-      ctx.beginPath();
-      ctx.arc(x + 46.5, y + 20, 4, 0, Math.PI * 2);
-      ctx.fill();
+      if (x >= 10 && y >= 10) {
+        ctx.fillStyle = "#22262c";
+        ctx.fillRect(x - 7, y - 16, 4, 14);
+        ctx.fillStyle = "#f0cf7b";
+        ctx.beginPath();
+        ctx.arc(x - 5, y - 16, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
@@ -569,35 +674,21 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
     ctx.strokeRect(-6, -4, 12, 8);
     ctx.restore();
   }
-  for (const v of s.parked) if (!v.taken) drawCar(ctx, v, false, now);
-  for (const t of s.traffic) if (t.alive) drawCar(ctx, t, false, now);
-  for (const c of s.cops) if (c.alive) drawCar(ctx, c, s.player.wanted > 0, now);
+  const night = computeNightFactor(s.hour);
+  for (const v of s.parked) if (!v.taken) drawCar(ctx, v, false, now, false, { active: false, night });
+  for (const t of s.traffic) if (t.alive) drawCar(ctx, t, false, now, false, { active: true, night });
+  for (const c of s.cops) if (c.alive) drawCar(ctx, c, s.player.wanted > 0, now, false, { active: true, night });
   for (const p of s.peds) drawPerson(ctx, p.x, p.y, p.wander, p.color, p.kind, p.down);
   const player = s.player;
   if (player.vehicle) {
     const v = player.vehicle;
-    ctx.save();
-    ctx.translate(v.x, v.y);
-    ctx.rotate(v.angle);
-    const night = nightFactor(s.hour);
-    const beam = ctx.createLinearGradient(v.w / 2, 0, v.w / 2 + 70, 0);
-    beam.addColorStop(0, `rgba(255,230,170,${0.22 + night * 0.35})`);
-    beam.addColorStop(1, "rgba(255,230,170,0)");
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.moveTo(v.w / 2, -5);
-    ctx.lineTo(v.w / 2 + 72, -22);
-    ctx.lineTo(v.w / 2 + 72, 22);
-    ctx.lineTo(v.w / 2, 5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
+    const playerLights = { active: true, isPlayer: true, night };
     if (s.lift > 0) {
       ctx.save();
       ctx.translate(-10, -16);
-      drawCar(ctx, v, false, now, s.boostLeft > 0);
+      drawCar(ctx, v, false, now, s.boostLeft > 0, playerLights);
       ctx.restore();
-    } else drawCar(ctx, v, false, now, s.boostLeft > 0);
+    } else drawCar(ctx, v, false, now, s.boostLeft > 0, playerLights);
     if (s.fare) {
       drawPerson(
         ctx,

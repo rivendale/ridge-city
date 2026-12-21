@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  computeIntersectionCrosswalks,
+  computeNightFactor,
+  computeRoadBlockSegments,
+  computeVehicleLightSpec,
+} from "../src/game/streetStyle.ts";
+
+describe("street contrast & vehicle lighting helpers", () => {
+  it("computes 4-sided crosswalk stripes for interior intersections and clips boundary edges", () => {
+    const interior = computeIntersectionCrosswalks(800, 800, 96, 4800, 3600);
+    assert.equal(interior.length, 20);
+    for (const r of interior) {
+      const insideBox = r.x >= 800 && r.x + r.w <= 896 && r.y >= 800 && r.y + r.h <= 896;
+      assert.equal(insideBox, false, "crosswalk stripes sit on approaches, not inside the center box");
+    }
+
+    const originCorner = computeIntersectionCrosswalks(0, 0, 96, 4800, 3600);
+    assert.equal(originCorner.length, 10, "origin intersection skips negative north/west approaches");
+    assert.ok(originCorner.every((r) => r.x >= 0 && r.y >= 0));
+  });
+
+  it("breaks road spans cleanly between intersections and stops centerlines before crosswalks", () => {
+    const curbSpans = computeRoadBlockSegments(1200, 400, 96, 0);
+    assert.deepEqual(curbSpans, [
+      [96, 400],
+      [496, 800],
+      [896, 1200],
+    ]);
+
+    const lineSpans = computeRoadBlockSegments(1200, 400, 96, 20);
+    assert.deepEqual(lineSpans, [
+      [116, 380],
+      [516, 780],
+      [916, 1180],
+    ]);
+  });
+
+  it("scales vehicle headlight and taillight specs by occupancy, braking, and time of day", () => {
+    assert.equal(computeNightFactor(14), 0);
+    assert.equal(computeNightFactor(22), 0.72);
+    assert.ok(Math.abs(computeNightFactor(19) - 0.36) < 1e-6);
+
+    const parked = computeVehicleLightSpec({ isPlayer: false, active: false, speed: 0, panic: 0, night: 0.72 });
+    assert.equal(parked.headlightAlpha, 0);
+    assert.equal(parked.taillightAlpha, 0);
+
+    const dayPlayer = computeVehicleLightSpec({ isPlayer: true, active: true, speed: 180, panic: 0, night: 0 });
+    const nightPlayer = computeVehicleLightSpec({ isPlayer: true, active: true, speed: 180, panic: 0, night: 0.72 });
+    const reversingTraffic = computeVehicleLightSpec({ isPlayer: false, active: true, speed: -20, panic: 0, night: 0 });
+
+    assert.ok(nightPlayer.headlightAlpha > dayPlayer.headlightAlpha);
+    assert.ok(nightPlayer.beamLength > dayPlayer.beamLength);
+    assert.equal(dayPlayer.braking, false);
+    assert.equal(reversingTraffic.braking, true);
+    assert.ok(reversingTraffic.taillightAlpha > dayPlayer.taillightAlpha);
+  });
+});
