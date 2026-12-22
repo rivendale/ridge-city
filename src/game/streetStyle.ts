@@ -1,4 +1,4 @@
-import type { Rect } from "./types";
+import type { Building, Rect } from "./types";
 
 export const STREET_COLORS = {
   sidewalk: "#4a5058",
@@ -155,4 +155,52 @@ export function computeVehicleLightSpec(opts: {
     taillightRadius,
     braking,
   };
+}
+
+export interface BuildingStyle {
+  kind: "house" | "shop" | "civic";
+  height: number;
+  shadowX: number;
+  shadowY: number;
+  roofInset: number;
+  roofHighlight: number;
+}
+
+/** Derive deterministic layered building height, shadow, roof inset, and rim highlight. */
+export function computeBuildingStyle(b: Pick<Building, "label" | "w" | "h" | "shop">): BuildingStyle {
+  if (b.shop) {
+    return {
+      kind: "shop",
+      height: 14,
+      shadowX: 10,
+      shadowY: 16,
+      roofInset: 5,
+      roofHighlight: 2,
+    };
+  }
+  if (b.label.trim().length > 0 || b.w >= 200 || b.h >= 160) {
+    return {
+      kind: "civic",
+      height: 24,
+      shadowX: 16,
+      shadowY: 26,
+      roofInset: 7,
+      roofHighlight: 2,
+    };
+  }
+  return {
+    kind: "house",
+    height: 8,
+    shadowX: 6,
+    shadowY: 9,
+    roofInset: 3,
+    roofHighlight: 1,
+  };
+}
+
+/** Compute normalized [0, 1] street escape progress toward cooling a wanted star. */
+export function computeEscapeProgress(unseen: number, heatTimer: number, wanted: number): number {
+  if (wanted <= 0) return 0;
+  const maxHeat = 8 + wanted * 4;
+  return Math.max(0, Math.min(1, Math.min(unseen / 6, 1 - heatTimer / maxHeat)));
 }

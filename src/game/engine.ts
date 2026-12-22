@@ -71,11 +71,13 @@ import {
   writeSettings,
   type SaveBlob,
 } from "./save";
+import { computeEscapeProgress } from "./streetStyle";
 import {
   drawActors,
   drawHudNav,
   drawMapOverlay,
   drawMinimap,
+  drawPoliceChevrons,
   drawWorld,
   loadAssets,
   type Assets,
@@ -203,7 +205,21 @@ export function createGame(
   let spin = 0;
   let driftCharge = 0;
   let boostLeft = 0;
+  let boostKick = 0;
+  let boostKickDirX = 0;
+  let boostKickDirY = 0;
+  let lastSkidPos: { x: number; y: number } | null = null;
   let driftCashCd = 0;
+  const reducedMotionQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-reduced-motion: reduce)")
+      : null;
+  const isReducedMotion = () => reducedMotionQuery?.matches ?? false;
+  const touchLayoutQuery =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 820px), (pointer: coarse)")
+      : null;
+  const isTouchLayout = () => touchLayoutQuery?.matches ?? screenSize().w <= 820;
   let nearMissCd = 0;
   let passes = new WeakMap<Vehicle, number>();
   let spotted = false;
@@ -669,7 +685,8 @@ export function createGame(
 
   function leaveVehicle() {
     player.vehicle = null;
-    driftCharge = boostLeft = 0;
+    driftCharge = boostLeft = boostKick = 0;
+    lastSkidPos = null;
     passes = new WeakMap();
     window.clearTimeout(jackTimer);
   }
@@ -1554,16 +1571,41 @@ export function createGame(
       if (inLot) {
         boostLeft = 0;
         driftCharge = 0;
+        boostKick = 0;
       }
       const grounded = air <= 0 && spin <= 0 && !inLot;
+      const prevDriftCharge = driftCharge;
       const drift = grounded
         ? stepDriftCharge(driftCharge, handbrake, v.speed, Math.abs(steer), dt, turboMode)
         : { charge: 0, boostTriggered: false, boostDuration: 0 };
       const charging = grounded && canChargeDrift(handbrake, v.speed, Math.abs(steer));
       driftCharge = drift.charge;
+      if (prevDriftCharge < DRIFT_READY && driftCharge >= DRIFT_READY) {
+        const rx = v.x - Math.cos(v.angle) * (v.w * 0.45);
+        const ry = v.y - Math.sin(v.angle) * (v.w * 0.45);
+        for (let i = 0; i < 8; i++) {
+          const a = (i / 8) * Math.PI * 2 + Math.random() * 0.35;
+          const sp = 55 + Math.random() * 55;
+          pushParticle({
+            x: rx,
+            y: ry,
+            vx: Math.cos(a) * sp,
+            vy: Math.sin(a) * sp,
+            life: 0.22,
+            max: 0.22,
+            color: "#52faff",
+            size: 2.4,
+          });
+        }
+      }
       if (drift.boostTriggered) {
         boostLeft = drift.boostDuration;
         v.speed = Math.max(0, v.speed) + v.max * 0.34;
+        if (settings.shake && !isReducedMotion()) {
+          boostKick = 0.16;
+          boostKickDirX = -Math.cos(v.angle);
+          boostKickDirY = -Math.sin(v.angle);
+        }
         sfx("boost");
         if (player.wanted > 0 && driftCashCd <= 0) {
           driftCashCd = 3.5;
@@ -1654,9 +1696,24 @@ export function createGame(
           });
         }
       }
-      if (Math.abs(v.speed) > 150 || handbrake || Math.abs(v.slip) > 0.28) {
-        skids.push({ x: player.x, y: player.y, a: head, life: v.type === "sport" ? 2.1 : 1.4 });
-        if (skids.length > 90) skids.shift();
+      if (grounded && Math.abs(v.speed) > 95 && (handbrake || Math.abs(v.slip) > 0.18)) {
+        const rx = v.x - Math.cos(v.angle) * (v.w * 0.34);
+        const ry = v.y - Math.sin(v.angle) * (v.w * 0.34);
+        if (!lastSkidPos || dist(rx, ry, lastSkidPos.x, lastSkidPos.y) >= 5) {
+          skids.push({
+            x: rx,
+            y: ry,
+            a: head,
+            life: 2.4,
+            maxLife: 2.4,
+            track: v.h * 0.42,
+            cont: !!lastSkidPos,
+          });
+          if (skids.length > 140) skids.shift();
+          lastSkidPos = { x: rx, y: ry };
+        }
+      } else {
+        lastSkidPos = null;
       }
     } else {
       let wx = ix;
@@ -2012,9 +2069,11 @@ export function createGame(
     }
 
     trauma = Math.max(0, trauma - dt * 1.6);
+    boostKick = Math.max(0, boostKick - dt);
     const sh = trauma * trauma;
-    camera.shakeX = (Math.random() * 2 - 1) * sh * 14;
-    camera.shakeY = (Math.random() * 2 - 1) * sh * 14;
+    const kickMag = settings.shake && !isReducedMotion() ? 3 * (boostKick / 0.16) : 0;
+    camera.shakeX = (Math.random() * 2 - 1) * sh * 14 + boostKickDirX * kickMag;
+    camera.shakeY = (Math.random() * 2 - 1) * sh * 14 + boostKickDirY * kickMag;
 
     const vs = viewSize();
     const look = player.vehicle ? Math.abs(player.vehicle.speed) * (boostLeft > 0 ? 0.46 : 0.34) : 0;
@@ -2092,6 +2151,7 @@ export function createGame(
       speed: mph,
       heat: player.heatTimer,
       heatPct: player.wanted <= 0 ? 0 : coolMeter > 0.02 && inGaragePark(player.x, player.y) ? Math.round(coolMeter * 100) : Math.round((player.heatTimer / (8 + player.wanted * 4)) * 100),
+      escapeProgress: player.wanted > 0 && !spotted ? computeEscapeProgress(player.unseen, player.heatTimer, player.wanted) : 0,
       cooling: player.wanted > 0 && inGaragePark(player.x, player.y) && (!player.vehicle || Math.abs(player.vehicle.speed) < 100),
       saveNote: lastSavedAt
         ? "Saved " + new Date(lastSavedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
@@ -2149,6 +2209,9 @@ export function createGame(
       boostLeft,
       lift: air,
       fare: fareRiding,
+      enhanced: gameStarted && screen !== "start",
+      reducedMotion: isReducedMotion(),
+      isTouchLayout: isTouchLayout(),
     };
     drawWorld(ctx, state, assets);
     drawActors(ctx, state, now);
@@ -2163,7 +2226,10 @@ export function createGame(
     }
     if (gameStarted && screen !== "map" && screen !== "start") {
       drawMinimap(ctx, state, hud, now);
-      if (screen === "play") drawHudNav(ctx, state, hud, now);
+      if (screen === "play") {
+        drawPoliceChevrons(ctx, state, hud, now);
+        drawHudNav(ctx, state, hud, now);
+      }
     }
     if (screen === "map") drawMapOverlay(ctx, state, hud);
   }

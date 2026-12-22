@@ -1,4 +1,5 @@
-import { DRIFT_READY } from "./driving";
+import { computeDriftMeterFill, computeDriftMeterState } from "./driving";
+import { createHoldTracker, type HoldTracker } from "./touchHold";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
   Map as MapIcon,
@@ -48,6 +49,7 @@ const emptyHud: HudSnapshot = {
   onClock: true,
   mackNext: "Find Mack",
   heatPct: 0,
+  escapeProgress: 0,
   cooling: false,
   saveNote: "",
 };
@@ -60,15 +62,30 @@ function clockLabel(hour: number) {
   return `${hr}:${m.toString().padStart(2, "0")} ${ap}`;
 }
 
-function padHold(game: RefObject<GameApi | null>, code: string) {
+function padHold(
+  game: RefObject<GameApi | null>,
+  code: string,
+  tracker: RefObject<HoldTracker>,
+) {
   const down = (e: ReactPointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!tracker.current.press(code, e.pointerId)) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      /* untrusted pointer */
+    }
+    e.currentTarget.dataset.pressed = "true";
     game.current?.hold(code, true);
   };
-  const up = () => game.current?.hold(code, false);
+  const up = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (!tracker.current.release(code, e.pointerId)) return;
+    delete e.currentTarget.dataset.pressed;
+    game.current?.hold(code, false);
+  };
   return {
+    "data-hold-code": code,
     onPointerDown: down,
     onPointerUp: up,
     onPointerCancel: up,
@@ -81,6 +98,28 @@ function Stick({ game }: { game: RefObject<GameApi | null> }) {
   const pid = useRef(-1);
   const origin = useRef({ x: 0, y: 0 });
   const [knob, setKnob] = useState({ x: 0, y: 0, show: false, ox: 0, oy: 0 });
+
+  useEffect(() => {
+    const clearStick = () => {
+      if (pid.current === -1) return;
+      pid.current = -1;
+      setKnob((k) => ({ ...k, x: 0, y: 0, show: false }));
+      game.current?.setStick(0, 0, false);
+    };
+    const onPointerEnd = (e: PointerEvent) => {
+      if (e.pointerId === pid.current) clearStick();
+    };
+    window.addEventListener("pointerup", onPointerEnd);
+    window.addEventListener("pointercancel", onPointerEnd);
+    window.addEventListener("blur", clearStick);
+    return () => {
+      window.removeEventListener("pointerup", onPointerEnd);
+      window.removeEventListener("pointercancel", onPointerEnd);
+      window.removeEventListener("blur", clearStick);
+      pid.current = -1;
+      game.current?.setStick(0, 0, false);
+    };
+  }, [game]);
 
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (pid.current !== -1) return;
@@ -135,6 +174,7 @@ function Stick({ game }: { game: RefObject<GameApi | null> }) {
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
+      onLostPointerCapture={up}
     >
       {!knob.show && <div className="stick idle" />}
       {knob.show && (
@@ -150,6 +190,7 @@ export function RidgeCity() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const gameRef = useRef<GameApi | null>(null);
+  const holdTracker = useRef<HoldTracker>(createHoldTracker());
   const [stamp] = useState(() => saveStamp());
   const [hud, setHud] = useState<HudSnapshot>({ ...emptyHud, hasSave: hasSave() });
 
@@ -164,10 +205,56 @@ export function RidgeCity() {
     };
   }, []);
 
+  useEffect(() => {
+    const clearDomPressed = (codes?: string[]) => {
+      wrapRef.current?.querySelectorAll<HTMLElement>("[data-pressed]").forEach((el) => {
+        if (!codes || (el.dataset.holdCode && codes.includes(el.dataset.holdCode))) {
+          delete el.dataset.pressed;
+        }
+      });
+    };
+    const onWindowPointerEnd = (e: PointerEvent) => {
+      const released = holdTracker.current.releaseByPointer(e.pointerId);
+      if (released.length === 0) return;
+      for (const code of released) gameRef.current?.hold(code, false);
+      clearDomPressed(released);
+    };
+    const onWindowBlur = () => {
+      const released = holdTracker.current.clearAll();
+      for (const code of released) gameRef.current?.hold(code, false);
+      clearDomPressed();
+    };
+    window.addEventListener("pointerup", onWindowPointerEnd);
+    window.addEventListener("pointercancel", onWindowPointerEnd);
+    window.addEventListener("blur", onWindowBlur);
+    return () => {
+      window.removeEventListener("pointerup", onWindowPointerEnd);
+      window.removeEventListener("pointercancel", onWindowPointerEnd);
+      window.removeEventListener("blur", onWindowBlur);
+      onWindowBlur();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (hud.screen === "play") return;
+    for (const code of holdTracker.current.clearAll()) {
+      gameRef.current?.hold(code, false);
+    }
+    wrapRef.current?.querySelectorAll<HTMLElement>("[data-pressed]").forEach((el) => {
+      delete el.dataset.pressed;
+    });
+  }, [hud.screen]);
+
   const g = gameRef;
-  const driftFill = hud.boostLeft > 0
-    ? Math.min(1, hud.boostLeft / (hud.turboMode ? 1.15 : 0.85))
-    : hud.driftCharge;
+  const driftFill = computeDriftMeterFill(hud.driftCharge, hud.boostLeft, hud.turboMode);
+  const driftState = computeDriftMeterState(hud.driftCharge, hud.boostLeft);
+  const pursuitState = hud.cooling ? "cooling" : hud.spotted ? "spotted" : "escaping";
+  const pursuitLabel = hud.cooling ? "COOLING" : hud.spotted ? "SPOTTED" : "ESCAPING";
+  const pursuitPct = hud.cooling
+    ? hud.heatPct
+    : hud.spotted
+      ? hud.heatPct
+      : Math.round(hud.escapeProgress * 100);
   const playing = hud.screen !== "start" && hud.screen !== "settings";
 
   return (
@@ -187,16 +274,16 @@ export function RidgeCity() {
               ))}
             </div>
             {hud.wanted > 0 && (
-              <div className={"heat-meter" + (hud.cooling ? " cooling" : "")}>
-                <span>{hud.cooling ? "COOLING" : "HEAT"}</span>
+              <div className={`heat-meter ${pursuitState}`}>
+                <span>{pursuitLabel}</span>
                 <div className="heat-track">
-                  <div className="heat-fill" style={{ width: `${hud.heatPct}%` }} />
+                  <div className="heat-fill" style={{ width: `${pursuitPct}%` }} />
                 </div>
               </div>
             )}
             {hud.screen === "play" && (hud.driftCharge > 0.05 || hud.boostLeft > 0) && (
-              <div className={"drift-meter" + (hud.boostLeft || hud.driftCharge >= DRIFT_READY ? " ready" : "")}>
-                {hud.boostLeft > 0 ? "BOOST" : "DRIFT"}
+              <div className={"drift-meter" + (driftState !== "DRIFT" ? " ready" : "")}>
+                {driftState}
                 <div>
                   <span style={{ transform: `scaleX(${driftFill})` }} />
                 </div>
@@ -263,24 +350,24 @@ export function RidgeCity() {
           <Stick game={g} />
           <div className="action-btns">
             <div className="cmd-row">
-              <button type="button" className="act sm radio" aria-label="Radio" {...padHold(g, "KeyR")}>
+              <button type="button" className="act sm radio" aria-label="Radio" {...padHold(g, "KeyR", holdTracker)}>
                 <Radio size={18} />
                 RADIO
               </button>
-              <button type="button" className="act sm map" aria-label="Map" {...padHold(g, "KeyM")}>
+              <button type="button" className="act sm map" aria-label="Map" {...padHold(g, "KeyM", holdTracker)}>
                 <MapIcon size={18} />
                 MAP
               </button>
             </div>
             <div className="cmd-row">
-              <button type="button" className="act sm brake" aria-label={hud.vehicle === "ON FOOT" ? "Brake" : "Slide"} {...padHold(g, "ShiftLeft")}>
+              <button type="button" className="act sm brake" aria-label={hud.vehicle === "ON FOOT" ? "Brake" : "Slide"} {...padHold(g, "ShiftLeft", holdTracker)}>
                 {hud.vehicle === "ON FOOT" ? "BRAKE" : "SLIDE"}
               </button>
-              <button type="button" className="act jack" aria-label="Jack or bail" {...padHold(g, "KeyE")}>
+              <button type="button" className="act jack" aria-label="Jack or bail" {...padHold(g, "KeyE", holdTracker)}>
                 JACK
               </button>
             </div>
-            <button type="button" className="act go" aria-label="Act" {...padHold(g, "Space")}>
+            <button type="button" className="act go" aria-label="Act" {...padHold(g, "Space", holdTracker)}>
               ACT
             </button>
           </div>
