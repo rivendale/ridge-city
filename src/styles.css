@@ -123,7 +123,15 @@ canvas#game {
 }
 
 .heat-meter.cooling {
-  color: var(--color-cash);
+  color: #57e6a2;
+}
+
+.heat-meter.spotted {
+  color: #ff5268;
+}
+
+.heat-meter.escaping {
+  color: #ffc457;
 }
 
 .heat-track {
@@ -136,10 +144,19 @@ canvas#game {
 .heat-fill {
   height: 100%;
   background: var(--color-wanted);
+  transition: width 80ms linear;
 }
 
 .heat-meter.cooling .heat-fill {
-  background: var(--color-cash);
+  background: #57e6a2;
+}
+
+.heat-meter.spotted .heat-fill {
+  background: #ff5268;
+}
+
+.heat-meter.escaping .heat-fill {
+  background: #ffc457;
 }
 
 .hud-mission {
@@ -644,18 +661,18 @@ canvas#game {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 8px;
+  gap: 10px;
   pointer-events: auto;
 }
 
 .cmd-row {
   display: flex;
-  gap: 8px;
+  gap: 10px;
 }
 
 .act {
-  min-width: 72px;
-  min-height: 52px;
+  min-width: 80px;
+  min-height: 56px;
   padding: 8px 12px;
   background: rgba(8, 12, 16, 0.78);
   border: 1px solid var(--color-line);
@@ -665,27 +682,43 @@ canvas#game {
   letter-spacing: 0.08em;
   font-size: 16px;
   touch-action: none;
+  transition: transform 70ms ease, filter 70ms ease;
+}
+
+.act:active,
+.act[data-pressed="true"],
+.game-root button:active {
+  transform: translateY(2px);
+  filter: brightness(1.2);
 }
 
 .act.sm {
   min-width: 64px;
-  min-height: 44px;
+  min-height: 48px;
   font-size: 12px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 4px;
+}
+
+.act.sm.brake {
+  min-width: 76px;
+  min-height: 56px;
 }
 
 .act.jack {
   background: #8a3a1e;
   color: #f4ece4;
+  min-width: 80px;
+  min-height: 56px;
 }
 
 .act.go {
   background: #2f6a3a;
   color: #e8f4ea;
-  min-width: 88px;
-  min-height: 64px;
+  min-width: 96px;
+  min-height: 68px;
   font-size: 22px;
 }
 
@@ -697,12 +730,41 @@ canvas#game {
   .mobile-controls {
     display: block;
   }
-}
 
-@media (max-width: 820px), (pointer: coarse) {
+  .game-root button {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+    transition: transform 70ms ease, filter 70ms ease;
+  }
+
+  .game-root .act {
+    touch-action: none;
+  }
+
+  .act.sm {
+    min-width: 64px;
+    min-height: 48px;
+  }
+
+  .act.sm.brake {
+    min-width: 76px;
+    min-height: 56px;
+  }
+
+  .act.jack {
+    min-width: 80px;
+    min-height: 56px;
+  }
+
+  .act.go {
+    min-width: 96px;
+    min-height: 68px;
+  }
+
   .icon-btn {
-    width: 44px;
-    height: 44px;
+    width: 48px;
+    height: 48px;
   }
 }
 

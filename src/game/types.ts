@@ -134,6 +134,9 @@ export interface Skid {
   y: number;
   a: number;
   life: number;
+  maxLife?: number;
+  track?: number;
+  cont?: boolean;
 }
 
 export interface Prop {
@@ -186,6 +189,7 @@ export interface HudSnapshot {
   onClock: boolean;
   mackNext: string;
   heatPct: number;
+  escapeProgress: number;
   cooling: boolean;
   saveNote: string;
 }

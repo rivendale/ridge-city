@@ -7,7 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test": "node --test scripts/guided.test.mjs scripts/wanted-star.test.mjs scripts/v2.test.mjs scripts/street-style.test.mjs",
+    "test": "node --test scripts/guided.test.mjs scripts/wanted-star.test.mjs scripts/v2.test.mjs scripts/street-style.test.mjs scripts/craft-upgrades.test.mjs",
     "test:e2e": "playwright test"
   },
   "dependencies": {

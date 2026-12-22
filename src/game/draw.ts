@@ -10,6 +10,7 @@ import type {
 } from "./types";
 import {
   STREET_COLORS,
+  computeBuildingStyle,
   computeIntersectionCrosswalks,
   computeNightFactor,
   computeRoadBlockSegments,
@@ -33,10 +34,13 @@ export interface DrawState {
   player: { x: number; y: number; angle: number; vehicle: Vehicle | null; wanted: number };
   camera: { x: number; y: number; shakeX: number; shakeY: number };
   hour: number;
-  vs: { w: number; h: number };
+  vs: { w: number; h: number; zoom?: number };
   nav: { x: number; y: number } | null;
   lift: number;
   fare: boolean;
+  enhanced?: boolean;
+  reducedMotion?: boolean;
+  isTouchLayout?: boolean;
 }
 
 const PROP_SRC = [
@@ -104,6 +108,7 @@ export interface CarLightOptions {
   active?: boolean;
   isPlayer?: boolean;
   night?: number;
+  reducedMotion?: boolean;
 }
 
 export function drawCar(
@@ -163,8 +168,39 @@ export function drawCar(
     }
   }
   if (siren && !c.block && (c.distracted ?? 0) <= 0) {
+    const nightNorm = Math.max(0, Math.min(1, (lightOpts?.night ?? 0) / 0.72));
+    const baseAlpha = 0.14 + nightNorm * (0.28 - 0.14);
+    const redMix = lightOpts?.reducedMotion
+      ? 0.5
+      : 0.5 + 0.5 * Math.sin((now / 1000) * Math.PI * 2 * 1.5);
+    const redAlpha = baseAlpha * redMix;
+    const blueAlpha = baseAlpha * (1 - redMix);
+    if (redAlpha > 0.005) {
+      const rg = ctx.createRadialGradient(-4, 0, 2, -4, 0, 34);
+      rg.addColorStop(0, `rgba(255, 56, 76, ${redAlpha.toFixed(3)})`);
+      rg.addColorStop(1, "rgba(255, 56, 76, 0)");
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(-4, 0, 34, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (blueAlpha > 0.005) {
+      const bg = ctx.createRadialGradient(4, 0, 2, 4, 0, 34);
+      bg.addColorStop(0, `rgba(64, 148, 255, ${blueAlpha.toFixed(3)})`);
+      bg.addColorStop(1, "rgba(64, 148, 255, 0)");
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(4, 0, 34, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     const beam = ctx.createLinearGradient(w / 2, 0, 150, 0);
-    beam.addColorStop(0, Math.sin(now / 180) > 0 ? "rgba(255,68,85,.26)" : "rgba(80,162,255,.28)");
+    const beamColor = lightOpts?.reducedMotion
+      ? "rgba(180,120,255,.22)"
+      : Math.sin(now / 180) > 0
+        ? "rgba(255,68,85,.26)"
+        : "rgba(80,162,255,.28)";
+    beam.addColorStop(0, beamColor);
     beam.addColorStop(1, "transparent");
     ctx.fillStyle = beam;
     ctx.beginPath();
@@ -176,19 +212,22 @@ export function drawCar(
   }
   if (boosting) {
     ctx.save();
-    ctx.shadowColor = "#32eaff";
-    ctx.shadowBlur = 9;
-    for (const y of [-h * 0.3, h * 0.3]) {
+    for (const y of [-h * 0.28, h * 0.28]) {
       const rear = -w / 2;
-      const length = 21 + 4 * Math.sin(now / 32 + y);
-      ctx.fillStyle = "#28dcff";
+      const length = 26;
+      const grad = ctx.createLinearGradient(rear, y, rear - length, y);
+      grad.addColorStop(0, "rgba(82, 250, 255, 0.96)");
+      grad.addColorStop(0.4, "rgba(40, 220, 255, 0.55)");
+      grad.addColorStop(1, "rgba(40, 220, 255, 0)");
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.moveTo(rear, y - 2.6);
+      ctx.moveTo(rear, y - 3);
       ctx.lineTo(rear - length, y);
-      ctx.lineTo(rear, y + 2.6);
+      ctx.lineTo(rear, y + 3);
+      ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = "#efffff";
-      ctx.fillRect(rear - 9, y - 1, 9, 2);
+      ctx.fillStyle = "rgba(239, 255, 255, 0.9)";
+      ctx.fillRect(rear - 7, y - 1, 7, 2);
     }
     ctx.restore();
   }
@@ -246,7 +285,7 @@ export function drawCar(
     ctx.fillRect(-w / 2 + 3, -h / 2 + 3, 6, h - 6);
   }
   if (siren || type === "cop") {
-    const on = Math.sin(now / 85) > 0;
+    const on = lightOpts?.reducedMotion ? true : Math.sin(now / 85) > 0;
     ctx.fillStyle = "#1a2026";
     ctx.fillRect(-7, -h / 2 - 4.4, 14, 4.4);
     ctx.fillStyle = on ? "#e23d3d" : "#2c4fd6";
@@ -481,15 +520,42 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     }
   }
 
-  for (const sk of s.skids) {
-    ctx.save();
-    ctx.translate(sk.x, sk.y);
-    ctx.rotate(sk.a);
-    ctx.globalAlpha = Math.max(0, sk.life * 0.35);
-    ctx.fillStyle = "#1a1c1e";
-    ctx.fillRect(-10, -7, 16, 2);
-    ctx.fillRect(-10, 5, 16, 2);
-    ctx.restore();
+  for (let i = 0; i < s.skids.length; i++) {
+    const sk = s.skids[i];
+    const maxLife = sk.maxLife ?? 2.4;
+    const ratio = Math.max(0, Math.min(1, sk.life / maxLife));
+    const alpha = ratio * ratio * 0.44;
+    const track = sk.track ?? 5.5;
+    const prev = sk.cont && i > 0 ? s.skids[i - 1] : null;
+    if (prev && Math.hypot(sk.x - prev.x, sk.y - prev.y) < 40) {
+      if (!inView(Math.min(prev.x, sk.x) - 16, Math.min(prev.y, sk.y) - 16, Math.abs(sk.x - prev.x) + 32, Math.abs(sk.y - prev.y) + 32)) continue;
+      const pTrack = prev.track ?? track;
+      const pnx = -Math.sin(prev.a) * pTrack;
+      const pny = Math.cos(prev.a) * pTrack;
+      const nx = -Math.sin(sk.a) * track;
+      const ny = Math.cos(sk.a) * track;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = "#14161a";
+      ctx.lineWidth = 2.5;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(prev.x - pnx, prev.y - pny);
+      ctx.lineTo(sk.x - nx, sk.y - ny);
+      ctx.moveTo(prev.x + pnx, prev.y + pny);
+      ctx.lineTo(sk.x + nx, sk.y + ny);
+      ctx.stroke();
+      ctx.restore();
+    } else if (inView(sk.x - 16, sk.y - 16, 32, 32)) {
+      ctx.save();
+      ctx.translate(sk.x, sk.y);
+      ctx.rotate(sk.a);
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = "#14161a";
+      ctx.fillRect(-3.5, -track - 1.25, 7, 2.5);
+      ctx.fillRect(-3.5, track - 1.25, 7, 2.5);
+      ctx.restore();
+    }
   }
 
   const night = computeNightFactor(s.hour);
@@ -585,10 +651,6 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
       ctx.fillText("GARAGE BAY", b.x + b.w / 2, b.y + 28);
       continue;
     }
-    ctx.fillStyle = "rgba(0,0,0,0.32)";
-    ctx.fillRect(b.x + 8, b.y + 10, b.w, b.h);
-    ctx.fillStyle = b.color;
-    ctx.fillRect(b.x, b.y, b.w, b.h);
     const dname = DISTRICTS.find((d) => b.x >= d.x && b.x < d.x + d.w && b.y >= d.y && b.y < d.y + d.h)?.name;
     const overlay: Record<string, string> = {
       HEIGHTS: "rgba(96, 52, 28, 0.2)",
@@ -597,42 +659,174 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
       "EAST END": "rgba(42, 36, 54, 0.14)",
       DOCKS: "rgba(90, 44, 28, 0.22)",
     };
+    const lit = night > 0.3;
+
+    if (!s.enhanced) {
+      ctx.fillStyle = "rgba(0,0,0,0.32)";
+      ctx.fillRect(b.x + 8, b.y + 10, b.w, b.h);
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      if (dname && overlay[dname]) {
+        ctx.fillStyle = overlay[dname];
+        ctx.fillRect(b.x, b.y, b.w, b.h);
+      }
+      ctx.fillStyle = "rgba(0,0,0,0.28)";
+      ctx.fillRect(b.x + b.w - 10, b.y, 10, b.h);
+      ctx.fillRect(b.x, b.y + b.h - 8, b.w, 8);
+      ctx.fillStyle = "rgba(0,0,0,0.4)";
+      ctx.fillRect(b.x, b.y, b.w, 8);
+      const cols = Math.max(2, Math.floor(b.w / 44));
+      const rows = Math.max(1, Math.floor((b.h - 28) / 32));
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const on = ((b.x + c * 13 + r) % 3) !== 0;
+          ctx.fillStyle = on
+            ? lit
+              ? "rgba(232,196,110,0.7)"
+              : "rgba(232,196,110,0.35)"
+            : "rgba(20,24,28,0.45)";
+          ctx.fillRect(b.x + 12 + c * 40, b.y + 22 + r * 30, 12, 12);
+        }
+      }
+      ctx.fillStyle = "rgba(40,44,48,0.8)";
+      ctx.fillRect(b.x + b.w * 0.55, b.y + 4, 16, 10);
+      if (b.shop) {
+        ctx.fillStyle = "#c45a2a";
+        ctx.fillRect(b.x + 16, b.y + b.h - 8, b.w - 32, 4);
+        ctx.fillStyle = "#1a1410";
+        ctx.fillRect(b.x + b.w / 2 - 8, b.y + b.h - 18, 16, 16);
+      }
+      if (b.label) {
+        ctx.fillStyle = "#d5dde4";
+        ctx.font = "700 11px IBM Plex Sans, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h - 10);
+      }
+      continue;
+    }
+
+    const style = computeBuildingStyle(b);
+    const facadeH = Math.min(style.height, Math.floor(b.h * 0.3));
+    const roofX = b.x + style.roofInset;
+    const roofY = b.y + style.roofInset;
+    const roofW = Math.max(8, b.w - style.roofInset * 2);
+    const roofH = Math.max(8, b.h - style.roofInset - facadeH);
+
+    // 1. Cast shadow
+    ctx.fillStyle = "rgba(5,10,20,0.34)";
+    ctx.fillRect(b.x + style.shadowX, b.y + style.shadowY, b.w, b.h);
+
+    // 2. South-facing facade & parapet body using b.roof
+    ctx.fillStyle = b.roof;
+    ctx.fillRect(b.x, b.y, b.w, b.h);
+    ctx.fillStyle = "rgba(0,0,0,0.18)";
+    ctx.fillRect(b.x, b.y + b.h - facadeH, b.w, facadeH);
+
+    // 3. Roof surface using b.color + district overlay
+    ctx.fillStyle = b.color;
+    ctx.fillRect(roofX, roofY, roofW, roofH);
     if (dname && overlay[dname]) {
       ctx.fillStyle = overlay[dname];
-      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillRect(roofX, roofY, roofW, roofH);
     }
-    ctx.fillStyle = "rgba(0,0,0,0.28)";
-    ctx.fillRect(b.x + b.w - 10, b.y, 10, b.h);
-    ctx.fillRect(b.x, b.y + b.h - 8, b.w, 8);
-    ctx.fillStyle = "rgba(0,0,0,0.4)";
-    ctx.fillRect(b.x, b.y, b.w, 8);
-    const cols = Math.max(2, Math.floor(b.w / 44));
-    const rows = Math.max(1, Math.floor((b.h - 28) / 32));
-    const lit = night > 0.3;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const on = ((b.x + c * 13 + r) % 3) !== 0;
-        ctx.fillStyle = on
-          ? lit
-            ? "rgba(232,196,110,0.7)"
-            : "rgba(232,196,110,0.35)"
-          : "rgba(20,24,28,0.45)";
-        ctx.fillRect(b.x + 12 + c * 40, b.y + 22 + r * 30, 12, 12);
+
+    // 4. North & west warm rim highlights + subtle south/east bevel
+    ctx.fillStyle = "rgba(255,235,195,0.22)";
+    ctx.fillRect(roofX, roofY, roofW, style.roofHighlight);
+    ctx.fillRect(roofX, roofY + style.roofHighlight, style.roofHighlight, Math.max(0, roofH - style.roofHighlight));
+    ctx.fillStyle = "rgba(0,0,0,0.22)";
+    ctx.fillRect(roofX + roofW - 2, roofY, 2, roofH);
+    ctx.fillRect(roofX, roofY + roofH - 2, roofW, 2);
+
+    // 5. Rooftop vents, skylights, windows & signage
+    const bh = hash(b.x, b.y) >>> 0;
+    const ventW = style.kind === "civic" ? 20 : 14;
+    const ventH = style.kind === "civic" ? 12 : 9;
+    const vx = roofX + 12 + (bh % Math.max(12, Math.floor(roofW * 0.45)));
+    const vy = roofY + 8 + ((bh >>> 5) % Math.max(8, Math.floor(roofH * 0.3)));
+    ctx.fillStyle = "rgba(0,0,0,0.26)";
+    ctx.fillRect(vx + 2, vy + 2, ventW, ventH);
+    ctx.fillStyle = "rgba(44,50,58,0.9)";
+    ctx.fillRect(vx, vy, ventW, ventH);
+    ctx.fillStyle = "rgba(255,255,255,0.14)";
+    ctx.fillRect(vx, vy, ventW, 1.5);
+    if (roofW >= 150) {
+      const sx = roofX + roofW - 34 - ((bh >>> 9) % 18);
+      const sy = roofY + 10 + ((bh >>> 13) % Math.max(8, Math.floor(roofH * 0.25)));
+      ctx.fillStyle = "rgba(22,34,46,0.75)";
+      ctx.fillRect(sx, sy, 18, 10);
+      ctx.fillStyle = lit ? "rgba(232,196,110,0.22)" : "rgba(180,210,235,0.18)";
+      ctx.fillRect(sx + 2, sy + 2, 14, 6);
+    }
+
+    const cols = Math.max(2, Math.floor((b.w - 24) / 40));
+    const winY = b.y + b.h - Math.max(8, Math.floor(facadeH * 0.72));
+    const winH = Math.min(8, Math.max(5, Math.floor(facadeH * 0.45)));
+    const rows = style.kind === "house" ? 1 : Math.max(1, Math.floor((roofH - 26) / 34));
+    for (let c = 0; c < cols; c++) {
+      const wx = b.x + 14 + c * 38;
+      if (wx + 10 > b.x + b.w - 10) continue;
+      if (b.shop && Math.abs(wx + 5 - (b.x + b.w / 2)) < 14) continue;
+      const on = ((b.x + b.y + c * 13) % 3) !== 0;
+      if (on && lit) {
+        ctx.fillStyle = "rgba(255,196,88,0.12)";
+        ctx.beginPath();
+        ctx.arc(wx + 5, winY + winH / 2, 7 + 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = on
+        ? lit
+          ? "rgba(242,202,116,0.82)"
+          : "rgba(232,196,110,0.38)"
+        : "rgba(16,20,26,0.55)";
+      ctx.fillRect(wx, winY, 10, winH);
+    }
+    const rWinMaxY = b.label ? roofY + roofH - 20 : roofY + roofH - 8;
+    if (rows >= 1 && roofH >= 48) {
+      const rCols = Math.max(2, Math.floor((roofW - 20) / 42));
+      for (let r = 0; r < Math.min(2, rows); r++) {
+        for (let c = 0; c < rCols; c++) {
+          const rwx = roofX + 12 + c * 40;
+          const rwy = roofY + 24 + r * 30;
+          if (rwx + 10 > roofX + roofW - 8 || rwy + 10 > rWinMaxY) continue;
+          const on = ((b.x + b.y + c * 17 + r * 7) % 3) !== 0;
+          if (on && lit) {
+            ctx.fillStyle = "rgba(255,196,88,0.12)";
+            ctx.beginPath();
+            ctx.arc(rwx + 5, rwy + 5, 7 + 5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.fillStyle = on
+            ? lit
+              ? "rgba(232,196,110,0.68)"
+              : "rgba(232,196,110,0.28)"
+            : "rgba(18,22,28,0.4)";
+          ctx.fillRect(rwx, rwy, 10, 10);
+        }
       }
     }
-    ctx.fillStyle = "rgba(40,44,48,0.8)";
-    ctx.fillRect(b.x + b.w * 0.55, b.y + 4, 16, 10);
+
     if (b.shop) {
+      const doorH = Math.min(14, facadeH);
       ctx.fillStyle = "#c45a2a";
-      ctx.fillRect(b.x + 16, b.y + b.h - 8, b.w - 32, 4);
+      ctx.fillRect(b.x + 16, b.y + b.h - facadeH, b.w - 32, 3);
       ctx.fillStyle = "#1a1410";
-      ctx.fillRect(b.x + b.w / 2 - 8, b.y + b.h - 18, 16, 16);
+      ctx.fillRect(b.x + b.w / 2 - 8, b.y + b.h - doorH, 16, doorH);
     }
     if (b.label) {
-      ctx.fillStyle = "#d5dde4";
+      ctx.save();
       ctx.font = "700 11px IBM Plex Sans, sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h - 10);
+      ctx.textBaseline = "alphabetic";
+      ctx.lineJoin = "round";
+      ctx.miterLimit = 2;
+      ctx.strokeStyle = "rgba(6,8,12,0.82)";
+      ctx.lineWidth = 3;
+      const labelY = roofY + roofH - 7;
+      ctx.strokeText(b.label, b.x + b.w / 2, labelY);
+      ctx.fillStyle = "#e6edf4";
+      ctx.fillText(b.label, b.x + b.w / 2, labelY);
+      ctx.restore();
     }
   }
 
@@ -681,14 +875,14 @@ export function drawActors(ctx: CanvasRenderingContext2D, s: DrawState, now: num
   const bot = s.camera.y + s.vs.h + 140;
   const inView = (x: number, y: number) => x >= left && x <= right && y >= top && y <= bot;
   const night = computeNightFactor(s.hour);
-  for (const v of s.parked) if (!v.taken && inView(v.x, v.y)) drawCar(ctx, v, false, now, false, { active: false, night });
-  for (const t of s.traffic) if (t.alive && inView(t.x, t.y)) drawCar(ctx, t, false, now, false, { active: true, night });
-  for (const c of s.cops) if (c.alive && inView(c.x, c.y)) drawCar(ctx, c, s.player.wanted > 0, now, false, { active: true, night });
+  for (const v of s.parked) if (!v.taken && inView(v.x, v.y)) drawCar(ctx, v, false, now, false, { active: false, night, reducedMotion: s.reducedMotion });
+  for (const t of s.traffic) if (t.alive && inView(t.x, t.y)) drawCar(ctx, t, false, now, false, { active: true, night, reducedMotion: s.reducedMotion });
+  for (const c of s.cops) if (c.alive && inView(c.x, c.y)) drawCar(ctx, c, s.player.wanted > 0, now, false, { active: true, night, reducedMotion: s.reducedMotion });
   for (const p of s.peds) drawPerson(ctx, p.x, p.y, p.wander, p.color, p.kind, p.down);
   const player = s.player;
   if (player.vehicle) {
     const v = player.vehicle;
-    const playerLights = { active: true, isPlayer: true, night };
+    const playerLights = { active: true, isPlayer: true, night, reducedMotion: s.reducedMotion };
     if (s.lift > 0) {
       ctx.save();
       ctx.translate(-10, -16);
@@ -821,6 +1015,77 @@ export function drawHudNav(
   ctx.lineWidth = 4;
   ctx.strokeText(meters + " m", ex, ey + 26);
   ctx.fillText(meters + " m", ex, ey + 26);
+}
+
+/** Draw up to 3 off-screen 12px chevrons for nearest active, undistracted police cars within 560 world px. */
+export function drawPoliceChevrons(
+  ctx: CanvasRenderingContext2D,
+  s: DrawState,
+  vs: { w: number; h: number },
+  now: number,
+) {
+  if (s.player.wanted <= 0) return;
+  const zoom = s.vs.zoom ?? 1;
+  const inset = 28;
+  const radar = Math.max(118, Math.min(172, Math.min(vs.w, vs.h) * 0.22));
+  const isTouchLayout = s.isTouchLayout ?? vs.w <= 820;
+
+  const candidates: { d: number; sx: number; sy: number }[] = [];
+  for (const c of s.cops) {
+    if (!c.alive || (c.distracted ?? 0) > 0) continue;
+    const d = Math.hypot(c.x - s.player.x, c.y - s.player.y);
+    if (d > 560) continue;
+    const sx = (c.x - s.camera.x + s.camera.shakeX) * zoom;
+    const sy = (c.y - s.camera.y + s.camera.shakeY) * zoom;
+    if (sx >= 16 && sx <= vs.w - 16 && sy >= 16 && sy <= vs.h - 16) continue;
+    candidates.push({ d, sx, sy });
+  }
+  if (candidates.length === 0) return;
+  candidates.sort((a, b) => a.d - b.d);
+
+  const cx = vs.w / 2;
+  const cy = vs.h / 2;
+  const redPhase = s.reducedMotion ? true : Math.sin((now / 1000) * Math.PI * 2 * 1.5) >= 0;
+
+  for (const item of candidates.slice(0, 3)) {
+    const vx = item.sx - cx;
+    const vy = item.sy - cy;
+    const ang = Math.atan2(vy, vx);
+    const halfW = Math.max(1, vs.w / 2 - inset);
+    const halfH = Math.max(1, vs.h / 2 - inset);
+    const k = Math.min(halfW / Math.max(1, Math.abs(vx)), halfH / Math.max(1, Math.abs(vy)));
+    let ex = Math.max(inset, Math.min(vs.w - inset, cx + vx * k));
+    let ey = Math.max(inset, Math.min(vs.h - inset, cy + vy * k));
+
+    // Keep clear of top-right radar and icon tools
+    const radarLeft = vs.w - radar - 24;
+    const radarBottom = radar + 24;
+    if (ex > radarLeft && ey < radarBottom) {
+      if (Math.abs(ex - radarLeft) < Math.abs(ey - radarBottom)) ex = radarLeft;
+      else ey = radarBottom;
+    }
+
+    // Keep clear of mobile touch controls at the bottom on narrow viewports
+    if (isTouchLayout && ey > vs.h - 208 && (ex < vs.w * 0.48 || ex > vs.w - 220)) {
+      ey = vs.h - 208;
+    }
+
+    ctx.save();
+    ctx.translate(ex, ey);
+    ctx.rotate(ang);
+    ctx.fillStyle = redPhase ? "#ff5268" : "#4ea0ff";
+    ctx.strokeStyle = "rgba(7,9,12,0.9)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(7, 0);
+    ctx.lineTo(-5, 6);
+    ctx.lineTo(-2, 0);
+    ctx.lineTo(-5, -6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 export function drawMinimap(
