@@ -687,7 +687,7 @@ canvas#game {
 
 .act:active,
 .act[data-pressed="true"],
-.game-root button:active {
+:where(.game-root button):active {
   transform: translateY(2px);
   filter: brightness(1.2);
 }
@@ -731,7 +731,7 @@ canvas#game {
     display: block;
   }
 
-  .game-root button {
+  :where(.game-root button) {
     min-width: 44px;
     min-height: 44px;
     touch-action: manipulation;

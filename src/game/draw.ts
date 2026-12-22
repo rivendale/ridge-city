@@ -538,7 +538,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
       ctx.globalAlpha = alpha;
       ctx.strokeStyle = "#14161a";
       ctx.lineWidth = 2.5;
-      ctx.lineCap = "round";
+      ctx.lineCap = "butt";
       ctx.beginPath();
       ctx.moveTo(prev.x - pnx, prev.y - pny);
       ctx.lineTo(sk.x - nx, sk.y - ny);
@@ -1057,17 +1057,20 @@ export function drawPoliceChevrons(
     let ex = Math.max(inset, Math.min(vs.w - inset, cx + vx * k));
     let ey = Math.max(inset, Math.min(vs.h - inset, cy + vy * k));
 
-    // Keep clear of top-right radar and icon tools
+    // Keep clear of mobile touch controls at the bottom on touch viewports
+    const touchTop = vs.h - 208;
+    if (isTouchLayout && ey > touchTop && (ex < vs.w * 0.48 || ex > vs.w - 220)) {
+      ey = Math.max(inset, touchTop);
+    }
+
+    // Keep clear of top-right radar and icon tools; on short landscape phones
+    // where radarBottom overlaps touchTop, push left of the radar.
     const radarLeft = vs.w - radar - 24;
     const radarBottom = radar + 24;
     if (ex > radarLeft && ey < radarBottom) {
-      if (Math.abs(ex - radarLeft) < Math.abs(ey - radarBottom)) ex = radarLeft;
+      if (isTouchLayout && radarBottom > touchTop) ex = radarLeft;
+      else if (Math.abs(ex - radarLeft) < Math.abs(ey - radarBottom)) ex = radarLeft;
       else ey = radarBottom;
-    }
-
-    // Keep clear of mobile touch controls at the bottom on narrow viewports
-    if (isTouchLayout && ey > vs.h - 208 && (ex < vs.w * 0.48 || ex > vs.w - 220)) {
-      ey = vs.h - 208;
     }
 
     ctx.save();

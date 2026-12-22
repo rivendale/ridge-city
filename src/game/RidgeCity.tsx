@@ -99,6 +99,28 @@ function Stick({ game }: { game: RefObject<GameApi | null> }) {
   const origin = useRef({ x: 0, y: 0 });
   const [knob, setKnob] = useState({ x: 0, y: 0, show: false, ox: 0, oy: 0 });
 
+  useEffect(() => {
+    const clearStick = () => {
+      if (pid.current === -1) return;
+      pid.current = -1;
+      setKnob((k) => ({ ...k, x: 0, y: 0, show: false }));
+      game.current?.setStick(0, 0, false);
+    };
+    const onPointerEnd = (e: PointerEvent) => {
+      if (e.pointerId === pid.current) clearStick();
+    };
+    window.addEventListener("pointerup", onPointerEnd);
+    window.addEventListener("pointercancel", onPointerEnd);
+    window.addEventListener("blur", clearStick);
+    return () => {
+      window.removeEventListener("pointerup", onPointerEnd);
+      window.removeEventListener("pointercancel", onPointerEnd);
+      window.removeEventListener("blur", clearStick);
+      pid.current = -1;
+      game.current?.setStick(0, 0, false);
+    };
+  }, [game]);
+
   const down = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (pid.current !== -1) return;
     e.preventDefault();
