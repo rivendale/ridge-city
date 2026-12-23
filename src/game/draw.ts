@@ -43,52 +43,55 @@ export interface DrawState {
   isTouchLayout?: boolean;
 }
 
-const PROP_SRC = [
-  import.meta.env.BASE_URL + "game/props/prop-1.png",
-  import.meta.env.BASE_URL + "game/props/prop-2.png",
-  import.meta.env.BASE_URL + "game/props/prop-3.png",
-  import.meta.env.BASE_URL + "game/props/prop-4.png",
-  import.meta.env.BASE_URL + "game/props/prop-5.png",
-  import.meta.env.BASE_URL + "game/props/prop-6.png",
-  import.meta.env.BASE_URL + "game/props/prop-7.png",
-  import.meta.env.BASE_URL + "game/props/prop-8.png",
-  import.meta.env.BASE_URL + "game/props/prop-9.png",
-];
+// Match the JPEG averages so individual decodes don't flash the whole street.
+const surfaceColors = { asphalt: "#545554", grass: "#484129", water: "#182829" };
+type Surface = keyof typeof surfaceColors;
+type Assets = Record<Surface, CanvasPattern | string> & {
+  props: (HTMLImageElement | undefined)[];
+};
 
-export interface Assets {
-  asphalt: CanvasPattern | null;
-  grass: CanvasPattern | null;
-  water: CanvasPattern | null;
-  props: HTMLImageElement[];
-  ready: boolean;
+function fallbackSurface(ctx: CanvasRenderingContext2D, surface: Surface) {
+  const tile = document.createElement("canvas");
+  tile.width = tile.height = 32;
+  const brush = tile.getContext("2d");
+  const color = surfaceColors[surface];
+  if (!brush) return color;
+  brush.fillStyle = color;
+  brush.fillRect(0, 0, 32, 32);
+  // Short ripples, grass blades or grit. Build once, anchored in world space.
+  const width = surface === "water" ? 7 : 1;
+  const height = surface === "grass" ? 3 : 1;
+  for (let i = 0; i < (surface === "water" ? 6 : 48); i++) {
+    brush.fillStyle = i % 2 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.14)";
+    const seed = hash(i, 17);
+    brush.fillRect(seed % (33 - width), (seed >>> 8) % (33 - height), width, height);
+  }
+  return ctx.createPattern(tile, "repeat") ?? color;
 }
 
-function loadImg(src: string) {
-  return new Promise<HTMLImageElement>((resolve, reject) => {
-    const img = new Image();
-    img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = src;
-  });
+function loadImage(file: string, install: (img: HTMLImageElement) => void) {
+  const img = new Image();
+  img.src = import.meta.env.BASE_URL + "game/" + file;
+  // A missing or corrupt file leaves only its own fallback in place.
+  void img.decode().then(() => install(img), () => {});
 }
 
-export async function loadAssets(ctx: CanvasRenderingContext2D): Promise<Assets> {
-  const assets: Assets = { asphalt: null, grass: null, water: null, props: [], ready: false };
-  try {
-    const [asphalt, grass, water, ...props] = await Promise.all([
-      loadImg(import.meta.env.BASE_URL + "game/asphalt.jpg"),
-      loadImg(import.meta.env.BASE_URL + "game/grass.jpg"),
-      loadImg(import.meta.env.BASE_URL + "game/water.jpg"),
-      ...PROP_SRC.map((s) => loadImg(s)),
-    ]);
-    assets.asphalt = ctx.createPattern(asphalt, "repeat");
-    assets.grass = ctx.createPattern(grass, "repeat");
-    assets.water = ctx.createPattern(water, "repeat");
-    assets.props = props;
-    assets.ready = true;
-  } catch {
-    assets.ready = false;
+export function loadAssets(ctx: CanvasRenderingContext2D): Assets {
+  const assets: Assets = {
+    asphalt: fallbackSurface(ctx, "asphalt"),
+    grass: fallbackSurface(ctx, "grass"),
+    water: fallbackSurface(ctx, "water"),
+    props: [],
+  };
+  for (const surface of ["asphalt", "grass", "water"] as const) {
+    loadImage(`${surface}.jpg`, (img) => {
+      assets[surface] = ctx.createPattern(img, "repeat") ?? assets[surface];
+    });
+  }
+  for (let frame = 0; frame < 9; frame++) {
+    loadImage(`props/prop-${frame + 1}.png`, (img) => {
+      assets.props[frame] = img;
+    });
   }
   return assets;
 }
@@ -368,15 +371,8 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   const inView = (x: number, y: number, w = 0, h = 0) =>
     x + w >= left - 40 && x <= right + 40 && y + h >= top - 40 && y <= bot + 40;
 
-  if (assets.grass) {
-    ctx.save();
-    ctx.fillStyle = assets.grass;
-    ctx.fillRect(left, top, vs.w, vs.h);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = "#1a261c";
-    ctx.fillRect(left, top, vs.w, vs.h);
-  }
+  ctx.fillStyle = assets.grass;
+  ctx.fillRect(left, top, vs.w, vs.h);
 
   for (const p of s.parks) {
     ctx.fillStyle = "rgba(36, 72, 42, 0.55)";
@@ -385,15 +381,8 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     ctx.strokeRect(p.x, p.y, p.w, p.h);
   }
 
-  if (assets.water) {
-    ctx.save();
-    ctx.fillStyle = assets.water;
-    ctx.fillRect(0, WORLD.h - 170, WORLD.w, 190);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = "#163038";
-    ctx.fillRect(0, WORLD.h - 170, WORLD.w, 190);
-  }
+  ctx.fillStyle = assets.water;
+  ctx.fillRect(0, WORLD.h - 170, WORLD.w, 190);
   ctx.fillStyle = "#1c3c44";
   ctx.fillRect(0, WORLD.h - 170, WORLD.w, 10);
 
@@ -418,19 +407,10 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   }
   ctx.fillRect(0, WORLD.h - 258, WORLD.w, 96);
 
-  if (assets.asphalt) {
-    ctx.save();
-    ctx.fillStyle = assets.asphalt;
-    for (let x = 0; x < WORLD.w; x += STEP) ctx.fillRect(x, 0, ROAD, WORLD.h);
-    for (let y = 0; y < WORLD.h; y += STEP) ctx.fillRect(0, y, WORLD.w, ROAD);
-    ctx.fillRect(0, WORLD.h - 250, WORLD.w, 88);
-    ctx.restore();
-  } else {
-    ctx.fillStyle = "#323940";
-    for (let x = 0; x < WORLD.w; x += STEP) ctx.fillRect(x, 0, ROAD, WORLD.h);
-    for (let y = 0; y < WORLD.h; y += STEP) ctx.fillRect(0, y, WORLD.w, ROAD);
-    ctx.fillRect(0, WORLD.h - 250, WORLD.w, 88);
-  }
+  ctx.fillStyle = assets.asphalt;
+  for (let x = 0; x < WORLD.w; x += STEP) ctx.fillRect(x, 0, ROAD, WORLD.h);
+  for (let y = 0; y < WORLD.h; y += STEP) ctx.fillRect(0, y, WORLD.w, ROAD);
+  ctx.fillRect(0, WORLD.h - 250, WORLD.w, 88);
 
   ctx.fillStyle = STREET_COLORS.asphaltGlaze;
   for (let x = 0; x < WORLD.w; x += STEP) {

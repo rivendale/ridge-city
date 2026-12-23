@@ -323,7 +323,13 @@ canvas#game {
 }
 
 .overlay.start {
-  background: rgba(5, 7, 10, 0.55);
+  background: rgba(5, 7, 10, 0.36);
+}
+
+.overlay.start .start-card {
+  background: rgba(14, 20, 26, 0.86);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
 }
 
 .start-card {
