@@ -5,7 +5,16 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { CHEAT_SEQUENCES, isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES } from "../src/game/cheats.ts";
 import { computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "../src/game/driving.ts";
-import { loadSave, normalizeSavedJob, sanitizeOwnedCars, writeSave } from "../src/game/save.ts";
+import {
+  dedupeOwnedCars,
+  findNonOverlappingSpot,
+  loadSave,
+  MAX_SAVED_OWNED_CARS,
+  normalizeSavedJob,
+  sanitizeOwnedCars,
+  STORY_JOB_ORDER,
+  writeSave,
+} from "../src/game/save.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const engineSrc = readFileSync(join(root, "src/game/engine.ts"), "utf8");
@@ -43,8 +52,8 @@ describe("gameplay codes", () => {
     for (const guided of ["meet", "boost1", "shop1"]) {
       assert.equal(isCheatAllowedForJob(guided), false, guided + " must block cheats");
     }
-    for (const free of ["boost2", "shop2", "evade", "free"]) {
-      assert.equal(isCheatAllowedForJob(free), true, free + " should allow cheats");
+    for (const postGuided of ["boost2", "shop2", "evade", "taxi", "finale", "radio", "done"]) {
+      assert.equal(isCheatAllowedForJob(postGuided), true, postGuided + " should allow cheats");
     }
   });
 });
@@ -167,14 +176,18 @@ describe("save persistence & engine integration wiring", () => {
     mem.set("ridgecity-save-v1", JSON.stringify({ envelopes: [true, "false", {}, [], 1, false] }));
     assert.deepEqual(loadSave()?.envelopes, [true, false, false, false, false, false]);
   });
-  it("sanitizes restored owned cars (validates type, hex color, finite clamped coords, cap)", () => {
+  it("sanitizes restored owned cars (validates type, strict 3/6-hex color, finite clamped coords, fenced drops, dedupe before cap)", () => {
     const restored = sanitizeOwnedCars(
       [
         { type: "sport", color: "#d44b3e", x: 1200, y: 900 },
         { type: "cop", color: "#ffffff", x: 100, y: 100 },
         { type: "badtype", color: "#ffffff", x: 100, y: 100 },
         { type: "coupe", color: "javascript:alert(1)", x: -50, y: 99999 },
+        { type: "compact", color: "#12345", x: 500, y: 600 },
+        { type: "van", color: "#1234567", x: 600, y: 700 },
+        { type: "taxi", color: "#abc", x: 700, y: 800 },
         { type: "sedan", color: "#123456", x: Number.NaN, y: 400 },
+        { type: "sport", color: "#d44b3e", x: -400, y: -400 },
       ],
       4800,
       3600,
@@ -182,11 +195,106 @@ describe("save persistence & engine integration wiring", () => {
     assert.deepEqual(restored, [
       { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
       { type: "coupe", color: undefined, x: 22, y: 3420, rawX: -50, rawY: 99999 },
+      { type: "compact", color: undefined, x: 500, y: 600, rawX: 500, rawY: 600 },
+      { type: "van", color: undefined, x: 600, y: 700, rawX: 600, rawY: 700 },
+      { type: "taxi", color: "#abc", x: 700, y: 800, rawX: 700, rawY: 800 },
     ]);
+
+    // Duplicates before the cap must be deduped first so distinct cars up to MAX_SAVED_OWNED_CARS are preserved.
+    const dupesThenDistinct = [
+      ...Array.from({ length: MAX_SAVED_OWNED_CARS }, () => ({
+        type: "sport",
+        color: "#d44b3e",
+        x: 400,
+        y: 800,
+      })),
+      ...Array.from({ length: MAX_SAVED_OWNED_CARS + 4 }, (_, i) => ({
+        type: "compact",
+        color: "#8a2d2d",
+        x: 500 + i * 60,
+        y: 800,
+      })),
+    ];
+    const capped = sanitizeOwnedCars(dupesThenDistinct, 4800, 3600);
+    assert.equal(capped.length, MAX_SAVED_OWNED_CARS);
+    assert.equal(capped[0].type, "sport");
+    assert.equal(capped[1].type, "compact");
   });
-  it("drops transient radio jobs on save/load and restores heldStory or done", () => {
+  it("deduplicates only near-exact (<0.5px) owned car records while preserving nearby cars", () => {
+    const deduped = dedupeOwnedCars([
+      { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
+      { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
+      { type: "sport", color: "#d44b3e", x: 1200.2, y: 900.1, rawX: 1200.2, rawY: 900.1 },
+      { type: "sport", color: "#d44b3e", x: 1202, y: 901, rawX: 1202, rawY: 901 },
+      { type: "sedan", color: "#2c4a7a", x: 1200, y: 900, rawX: 1200, rawY: 900 },
+    ]);
+    assert.equal(deduped.length, 3);
+    assert.equal(deduped[0].x, 1200);
+    assert.equal(deduped[1].x, 1202);
+    assert.equal(deduped[2].type, "sedan");
+  });
+  it("places overlapping restored owned cars and garage fallbacks at non-overlapping spots", () => {
+    const bounds = { minX: 22, maxX: 4778, minY: 22, maxY: 3420 };
+    const garageLot = { x: 2848, y: 2664, w: 262, h: 96 };
+    const occupied = [{ x: 1200, y: 900 }];
+    const isSolid = (x, y) => x >= 1150 && x <= 1250 && y >= 850 && y <= 950;
+    const spot1 = findNonOverlappingSpot(1200, 900, bounds, garageLot, occupied, isSolid);
+    assert.equal(isSolid(spot1.x, spot1.y), false);
+    assert.ok(Math.hypot(spot1.x - 1200, spot1.y - 900) >= 42);
+    occupied.push(spot1);
+    const spot2 = findNonOverlappingSpot(1200, 900, bounds, garageLot, occupied, isSolid);
+    assert.equal(isSolid(spot2.x, spot2.y), false);
+    for (const prev of occupied) {
+      assert.ok(Math.hypot(spot2.x - prev.x, spot2.y - prev.y) >= 42);
+    }
+    // Check garage fallback separates multiple cars when local rings are blocked
+    const allBlocked = (x, y) => x < 2800;
+    const gOccupied = [];
+    const g1 = findNonOverlappingSpot(400, 400, bounds, garageLot, gOccupied, allBlocked);
+    gOccupied.push(g1);
+    const g2 = findNonOverlappingSpot(400, 400, bounds, garageLot, gOccupied, allBlocked);
+    assert.ok(Math.hypot(g1.x - g2.x, g1.y - g2.y) >= 42);
+  });
+  it("keeps STORY_JOB_ORDER aligned with world.ts JOB_ORDER", () => {
+    const worldSrc = readFileSync(join(root, "src/game/world.ts"), "utf8");
+    const m = worldSrc.match(/export const JOB_ORDER: JobId\[] = \[([\s\S]*?)\];/);
+    assert.ok(m);
+    const parsed = Array.from(m[1].matchAll(/"([^"]+)"/g), (x) => x[1]);
+    assert.deepEqual([...STORY_JOB_ORDER], parsed);
+  });
+  it("drops transient radio jobs on save/load and recovers story job for old saves without heldJob", () => {
     assert.deepEqual(normalizeSavedJob("radio", true, 1, "shop2"), {
       jobId: "shop2",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", true, 0, null, 2), {
+      jobId: "boost2",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", true, 0, null, 0), {
+      jobId: "boost1",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", true, 0, null, 6), {
+      jobId: "finale",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", false, 0, null, 8), {
+      jobId: "done",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", false, 0, null, 7), {
+      jobId: "done",
       onClock: false,
       jobProg: 0,
       heldJob: null,

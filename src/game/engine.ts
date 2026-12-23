@@ -61,9 +61,12 @@ import {
   updateEngine,
 } from "./audio";
 import {
+  findNonOverlappingSpot,
   hasSave,
+  HEX_COLOR_RE,
   loadSave,
   loadSettings,
+  MAX_SAVED_OWNED_CARS,
   normalizeSavedJob,
   sanitizeOwnedCars,
   VALID_CAR_TYPES,
@@ -922,8 +925,12 @@ export function createGame(
     const pay = Math.floor(v.value * 2.4);
     addCash(pay);
     v.taken = false;
+    v.owned = false;
+    v.alive = false;
     v.x = -400;
     v.y = -400;
+    const idx = parked.indexOf(v);
+    if (idx >= 0) parked.splice(idx, 1);
     leaveVehicle();
     toast("FENCED  ·  +$" + pay);
     sfx("cash");
@@ -1002,7 +1009,7 @@ export function createGame(
 
   function persist() {
     if (!gameStarted) return;
-    const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory);
+    const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory, player.respect);
     const ride = player.vehicle
       ? {
           type: player.vehicle.type,
@@ -1061,14 +1068,29 @@ export function createGame(
     }
   }
 
+  function placeOwnedSpot(prefX: number, prefY: number) {
+    const probe = { x: clamp(prefX, 22, WORLD.w - 22), y: clamp(prefY, 22, WORLD.h - 180) };
+    resolveSolid(probe, 21);
+    const occupied = [...parked, ...traffic.filter((t) => t.alive), ...cops.filter((c) => c.alive)];
+    return findNonOverlappingSpot(
+      probe.x,
+      probe.y,
+      { minX: 22, maxX: WORLD.w - 22, minY: 22, maxY: WORLD.h - 180 },
+      GARAGE_DROP,
+      occupied,
+      (x, y) => resolveSolid({ x, y }, 21) !== null,
+    );
+  }
+
   function applySave(s: SaveBlob) {
     player.cash = s.cash;
-    player.x = s.x;
-    player.y = s.y;
+    player.x = clamp(s.x, 18, WORLD.w - 18);
+    player.y = clamp(s.y, 18, WORLD.h - 18);
     player.respect = s.respect;
-    const normJob = normalizeSavedJob(s.jobId, s.onClock, s.jobProg, s.heldJob);
+    const normJob = normalizeSavedJob(s.jobId, s.onClock, s.jobProg, s.heldJob, s.respect);
     currentJob = normJob.jobId;
     jobProg = normJob.jobProg;
+    jobNeed = currentJob === "shop2" ? 2 : 1;
     difficulty = s.difficulty;
     hour = s.hour;
     onClock = normJob.onClock;
@@ -1086,7 +1108,7 @@ export function createGame(
     }
     if (s.ride && VALID_CAR_TYPES.has(s.ride.type)) {
       const rideAngle = Number.isFinite(s.ride.angle) ? s.ride.angle : 0;
-      const rideColor = typeof s.ride.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(s.ride.color) ? s.ride.color : undefined;
+      const rideColor = typeof s.ride.color === "string" && HEX_COLOR_RE.test(s.ride.color) ? s.ride.color : undefined;
       const v = makeCar(player.x, player.y, s.ride.type, rideAngle, {
         ...(rideColor ? { color: rideColor } : {}),
         hot: true,
@@ -1097,28 +1119,24 @@ export function createGame(
       player.vehicle = v;
       player.angle = v.angle;
     }
-    let matchedLegacyRide = false;
+    let matchedRide = false;
     for (const savedCar of sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h)) {
       if (
-        !matchedLegacyRide &&
+        !matchedRide &&
         player.vehicle &&
-        !player.vehicle.owned &&
         savedCar.type === player.vehicle.type &&
-        (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 4 || dist(savedCar.x, savedCar.y, player.x, player.y) < 4)
+        (!savedCar.color || savedCar.color.toLowerCase() === player.vehicle.color.toLowerCase()) &&
+        (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 0.5 || dist(savedCar.x, savedCar.y, player.x, player.y) < 0.5)
       ) {
-        player.vehicle.owned = true;
-        matchedLegacyRide = true;
+        if (!player.vehicle.owned) player.vehicle.owned = true;
+        matchedRide = true;
         continue;
       }
-      const restored = makeCar(savedCar.x, savedCar.y, savedCar.type, 0, {
+      const spot = placeOwnedSpot(savedCar.x, savedCar.y);
+      const restored = makeCar(spot.x, spot.y, savedCar.type, 0, {
         ...(savedCar.color ? { color: savedCar.color } : {}),
         owned: true,
       });
-      resolveSolid(restored, 21);
-      if (resolveSolid(restored, 21)) {
-        restored.x = GARAGE_DROP.x + 60;
-        restored.y = GARAGE_DROP.y + 40;
-      }
       parked.push(restored);
     }
     setWanted(s.wanted);
@@ -2143,6 +2161,7 @@ export function createGame(
       driftCharge, boostLeft, turboMode, sillyMode, spotted,
       cash: Math.floor(player.cash),
       vehicle: player.vehicle ? player.vehicle.name : "ON FOOT",
+      vehicleOwned: Boolean(player.vehicle?.owned),
       wanted: player.wanted,
       jobId: currentJob,
       jobText: jobLine(),
@@ -2279,15 +2298,37 @@ export function createGame(
     onHud(snapshot());
   }
 
+  function ownedCarCount() {
+    const aliveOwned = parked.filter((p) => p.owned && p.alive && p.x > -200 && p.y > -200);
+    let count = aliveOwned.length;
+    if (
+      player.vehicle &&
+      player.vehicle.owned &&
+      player.vehicle.alive &&
+      player.vehicle.x > -200 &&
+      player.vehicle.y > -200 &&
+      !aliveOwned.includes(player.vehicle)
+    ) {
+      count += 1;
+    }
+    return count;
+  }
+
   function buyCar(type: CarType) {
     const item = CATALOG.find((c) => c.type === type);
     if (!item) return;
+    if (ownedCarCount() >= MAX_SAVED_OWNED_CARS) {
+      toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
+      sfx("click");
+      return;
+    }
     if (player.cash < item.price) {
       toast("NOT ENOUGH");
       return;
     }
     addCash(-item.price);
-    const v = makeCar(GARAGE_DROP.x + 40 + Math.random() * 120, GARAGE_DROP.y + 30, type, 0, { owned: true });
+    const spot = placeOwnedSpot(GARAGE_DROP.x + 40 + Math.random() * 120, GARAGE_DROP.y + 30);
+    const v = makeCar(spot.x, spot.y, type, 0, { owned: true });
     parked.push(v);
     toast("KEYS  ·  " + v.name);
     sfx("job");
@@ -2310,7 +2351,11 @@ export function createGame(
   }
 
   function deliverCoupe() {
-    const cars = [...parked, ...traffic, ...cops].filter(v => v.alive && !v.taken);
+    if (ownedCarCount() >= MAX_SAVED_OWNED_CARS) {
+      toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
+      return false;
+    }
+    const cars = [...parked, ...traffic, ...cops].filter((v) => v.alive);
     for (let radius = 48; radius <= 400; radius += 24) {
       for (let i = 0; i < 16; i++) {
         const angle = player.angle + i * Math.PI / 8;
@@ -2326,7 +2371,9 @@ export function createGame(
         return true;
       }
     }
-    return false;
+    const fallback = placeOwnedSpot(player.x, player.y);
+    parked.push(makeCar(fallback.x, fallback.y, "sport", player.angle, { owned: true }));
+    return true;
   }
 
   function activateCheat(id: CheatId) {
@@ -2352,7 +2399,7 @@ export function createGame(
         return toast("MACK'S STASH · +$500");
       case "sports":
         if (sportsUses >= MAX_SPORTS_USES) return toast("DELIVERY LIMIT REACHED");
-        if (!deliverCoupe()) return toast("NO ROOM FOR DELIVERY");
+        if (!deliverCoupe()) return;
         sportsUses++;
         persist();
         toast("SPECIAL DELIVERY · SPORT");

@@ -48,7 +48,13 @@ pwTest.describe("Playwright sandbox launch", () => {
 
 test.describe("Playwright local-only rule", () => {
   test("blocks requests to non-local hosts", async ({ page }) => {
-    await page.goto("/", { waitUntil: "domcontentloaded" });
+    // Serve a bare local HTML probe (no meta CSP) so this test exercises the
+    // Playwright route guard directly instead of the app's strict meta CSP (#16).
+    const probeUrl = "http://127.0.0.1/__pw-guard-probe";
+    await page.route(probeUrl, (route) =>
+      route.fulfill({ contentType: "text/html", body: "<!doctype html><title>probe</title>" }),
+    );
+    await page.goto(probeUrl);
 
     let externalReached = false;
     page.on("response", (response) => {
