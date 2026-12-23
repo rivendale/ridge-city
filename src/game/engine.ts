@@ -1125,7 +1125,8 @@ export function createGame(
         !matchedRide &&
         player.vehicle &&
         savedCar.type === player.vehicle.type &&
-        (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 4 || dist(savedCar.x, savedCar.y, player.x, player.y) < 4)
+        (!savedCar.color || savedCar.color.toLowerCase() === player.vehicle.color.toLowerCase()) &&
+        (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 0.5 || dist(savedCar.x, savedCar.y, player.x, player.y) < 0.5)
       ) {
         if (!player.vehicle.owned) player.vehicle.owned = true;
         matchedRide = true;
@@ -2297,10 +2298,26 @@ export function createGame(
     onHud(snapshot());
   }
 
+  function ownedCarCount() {
+    const aliveOwned = parked.filter((p) => p.owned && p.alive && p.x > -200 && p.y > -200);
+    let count = aliveOwned.length;
+    if (
+      player.vehicle &&
+      player.vehicle.owned &&
+      player.vehicle.alive &&
+      player.vehicle.x > -200 &&
+      player.vehicle.y > -200 &&
+      !aliveOwned.includes(player.vehicle)
+    ) {
+      count += 1;
+    }
+    return count;
+  }
+
   function buyCar(type: CarType) {
     const item = CATALOG.find((c) => c.type === type);
     if (!item) return;
-    if (parked.filter((p) => p.owned).length >= MAX_SAVED_OWNED_CARS) {
+    if (ownedCarCount() >= MAX_SAVED_OWNED_CARS) {
       toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
       sfx("click");
       return;
@@ -2334,7 +2351,7 @@ export function createGame(
   }
 
   function deliverCoupe() {
-    if (parked.filter((p) => p.owned).length >= MAX_SAVED_OWNED_CARS) {
+    if (ownedCarCount() >= MAX_SAVED_OWNED_CARS) {
       toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
       return false;
     }
@@ -2382,7 +2399,7 @@ export function createGame(
         return toast("MACK'S STASH · +$500");
       case "sports":
         if (sportsUses >= MAX_SPORTS_USES) return toast("DELIVERY LIMIT REACHED");
-        if (!deliverCoupe()) return toast("NO ROOM FOR DELIVERY");
+        if (!deliverCoupe()) return;
         sportsUses++;
         persist();
         toast("SPECIAL DELIVERY · SPORT");
