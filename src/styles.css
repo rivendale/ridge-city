@@ -891,3 +891,19 @@ canvas#game {
   transform-origin: left;
   transition: transform 80ms linear;
 }
+
+.start-card .dispatch {
+  width: 100%;
+  margin-top: 16px;
+  background: #54eee2;
+  color: #091826;
+}
+.hud-meta {
+  flex-wrap: wrap;
+  row-gap: 2px;
+  color: #e4f6ff;
+  text-shadow: 0 1px 3px #000;
+}
+.hud-meta.tight {
+  color: #7cf6e8;
+}

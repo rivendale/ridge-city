@@ -1,3 +1,4 @@
+import { MAYHEM_DISTRICTS as DISTRICTS } from "#iso";
 import type {
   Building,
   CarType,
@@ -24,14 +25,8 @@ export const PAY_SPRAY = { x: 1760, y: 2480, w: 200, h: 140 };
 export const CHOP_SHOP = { x: 4020, y: 1080, w: 200, h: 150 };
 export const MOTEL = { x: 180, y: 2520, w: 160, h: 120 };
 
-
-export const DISTRICTS = [
-  { name: "HEIGHTS", x: 0, y: 0, w: 4800, h: 1200 },
-  { name: "WESTSIDE", x: 0, y: 1200, w: 1600, h: 1200 },
-  { name: "DOWNTOWN", x: 1600, y: 1200, w: 1600, h: 1200 },
-  { name: "EAST END", x: 3200, y: 800, w: 1600, h: 1600 },
-  { name: "DOCKS", x: 0, y: 2400, w: 4800, h: 1200 },
-] as const;
+export { DISTRICTS };
+export { dispatchContract, dispatchStep } from "#iso";
 
 export const JOBS: Record<JobId, JobDef> = {
   meet: { text: "Find Mack behind the garage on the south side.", short: "Find Mack", pay: 0 },

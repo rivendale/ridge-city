@@ -19,7 +19,7 @@ export type JobId =
   | "radio"
   | "done";
 
-export type RadioKind = "boost" | "shop" | "courier" | "evade" | "sprint" | "jump" | "haul" | "fare";
+export type RadioKind = "dispatch" | "boost" | "shop" | "courier" | "evade" | "sprint" | "jump" | "haul" | "fare";
 
 export type MarkerKind = "mack" | "car" | "shop" | "drop" | "poi" | "envelope";
 
@@ -172,6 +172,8 @@ export interface HudSnapshot {
   heat: number;
   hour: number;
   district: string;
+  control: number;
+  intel: string;
   envelopes: number;
   envelopesTotal: number;
   radioName: string;

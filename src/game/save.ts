@@ -1,3 +1,4 @@
+import { MAYHEM_DISTRICTS } from "#iso";
 import type { CarType, Difficulty, JobId } from "./types";
 
 const KEY = "ridgecity-save-v1";
@@ -23,6 +24,8 @@ export interface SaveBlob {
   peakWanted?: number;
   stashUses?: number;
   sportsUses?: number;
+  controlled: string[];
+  dispatchIndex: number;
 }
 
 const defaults: SaveBlob = {
@@ -39,6 +42,8 @@ const defaults: SaveBlob = {
   difficulty: "beginner",
   hour: 16,
   onClock: true,
+  controlled: [],
+  dispatchIndex: 0,
 };
 
 export function saveStamp() {
@@ -99,8 +104,17 @@ export function loadSave(): SaveBlob | null {
         };
       }
     }
+    const controlled = new Set<string>();
+    if (Array.isArray(p.controlled)) {
+      for (const id of p.controlled) {
+        if (MAYHEM_DISTRICTS.some(d => d.name === id)) controlled.add(id);
+      }
+    }
+    const index = optionalNonNegInt(p.dispatchIndex) ?? 0;
     return {
       version: SAVE_VERSION,
+      controlled: [...controlled],
+      dispatchIndex: Number.isSafeInteger(index) ? index : 0,
       cash: Math.max(0, finiteNum(p.cash, defaults.cash)),
       jobId,
       jobProg: Math.max(0, Math.floor(finiteNum(p.jobProg, defaults.jobProg))),
