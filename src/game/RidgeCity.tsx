@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { createGame, type GameApi } from "./engine";
 import type { HudSnapshot } from "./types";
-import { CATALOG } from "./world";
+import { CATALOG, DISTRICTS } from "./world";
 import { hasSave, saveStamp } from "./save";
 
 const emptyHud: HudSnapshot = {
@@ -31,7 +31,9 @@ const emptyHud: HudSnapshot = {
   speed: 0,
   heat: 0,
   hour: 16,
-  district: "DOCKS",
+  district: "Harbor Docks",
+  control: 0,
+  intel: "Tide",
   envelopes: 0,
   envelopesTotal: 12,
   radioName: "RIDGE FM",
@@ -296,8 +298,11 @@ export function RidgeCity() {
                 {hud.sillyMode && <span className="badge-silly">SILLY</span>}
               </div>
             )}
+            <div style={{ fontSize: "clamp(9px, 1vw, 12px)", fontWeight: 700 }}>
+              Ridge City · Greater Mayhem District
+            </div>
             <div className="hud-meta">
-              <span>{hud.district}</span>
+              <span style={{ color: DISTRICTS.find(d => d.name === hud.district)?.neon }}>{hud.district}</span>
               <span>{clockLabel(hud.hour)}</span>
               <span>{Math.round(hud.speed)} MPH</span>
             </div>
@@ -312,10 +317,15 @@ export function RidgeCity() {
               </div>
             )}
             <div className="hud-meta tight">
-              <span>{hud.radioName}</span>
-              <span>
-                {hud.envelopes}/{hud.envelopesTotal} envelopes
-              </span>
+              <span>District Control {hud.control}/{DISTRICTS.length}</span>
+              <span>District Intel · {hud.intel}</span>
+            </div>
+            <div role="progressbar" aria-label="District control" aria-valuenow={hud.control}
+              aria-valuemin={0} aria-valuemax={DISTRICTS.length}
+              style={{ display: "flex", gap: 3, marginTop: 4 }}>
+              {DISTRICTS.map((d, i) => (
+                <span key={d.name} style={{ flex: 1, height: 4, background: i < hud.control ? "#47f5ef" : "#536175" }} />
+              ))}
             </div>
           </div>
         </div>
@@ -378,23 +388,19 @@ export function RidgeCity() {
       {hud.screen === "start" && (
         <div className="overlay start">
           <div className="start-card">
-            <div className="kicker">AGES 10+ · NO GORE</div>
+            <div className="kicker">Ridge City · Greater Mayhem District</div>
             <h1>RIDGE CITY</h1>
-            <p className="tagline">Boost cars. Lose the tail. Get paid.</p>
+            <p className="tagline">Four districts. One crew.</p>
             <p className="blurb">
-              Top-down open city in the vein of early GTA. Steal parked cars, knock over shops, and
-              shake Ridge City PD. People get knocked down and get back up. Nobody dies on screen.
-              No guns. No blood.
+              Take the wheel for Mayhem City Dispatch. Run deliveries, shake patrols and
+              race the clock to win each district for your crew.
             </p>
-            <ul className="feature-list">
-              <li>Jobs from Mack when you want them — or go free and take radio gigs</li>
-              <li>Sport slides, a van shoves traffic, a taxi stays calm if you don't ram</li>
-              <li>Clear the dock ramp for cash. Your cars stay on the radar</li>
-              <li>Wanted stars — hide in Mack's garage or Pay 'n' Spray to lose heat</li>
-              <li>Cruisers pin and arrest you; 5 stars they box the block</li>
-            </ul>
+            <button className="btn primary dispatch" type="button" onClick={() => g.current?.startDispatch()}>
+              Mayhem City Dispatch
+            </button>
+            <p className="fine">Or meet Mack on foot to start the story.</p>
             <div className="mode-row">
-              <button type="button" className="btn primary" onClick={() => g.current?.start("beginner")}>
+              <button type="button" className="btn ghost" onClick={() => g.current?.start("beginner")}>
                 Beginner
               </button>
               <button type="button" className="btn ghost" onClick={() => g.current?.start("experienced")}>
@@ -410,7 +416,7 @@ export function RidgeCity() {
               </button>
             </div>
             <p className="fine">
-              Sound and radio are on. Settings turns them off. WASD, arrows, or numpad to drive. Esc pauses.
+              WASD / arrows to drive · Shift to drift · Point the stick to steer · Esc to pause
             </p>
             <p className="legal-links">
               <a href="https://icf.games/privacy" target="_blank" rel="noopener noreferrer">
@@ -450,7 +456,8 @@ export function RidgeCity() {
             {hud.screen === "pause" && (
               <>
                 <p className="blurb">
-                  ${hud.cash} on you · {hud.respect} jobs in · {hud.district}
+                  ${hud.cash} on you · {hud.respect} jobs in · {hud.district}<br />
+                  {hud.radioName} · {hud.envelopes}/{hud.envelopesTotal} envelopes
                 </p>
                 <div className="jobs-strip">
                   <div>

@@ -1,3 +1,4 @@
+import { ISO, isoHeading, isoToWorld } from "#iso";
 import { isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES, type CheatId } from "./cheats";
 import { canChargeDrift, computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "./driving";
 import type {
@@ -29,7 +30,7 @@ import {
   WORLD,
   carFeel,
   carStats,
-  districtAt,
+  districtAt, DISTRICTS, dispatchContract, dispatchStep,
   doorOf,
   garageDropPoint,
   garageSolids,
@@ -74,9 +75,8 @@ import {
   writeSettings,
   type SaveBlob,
 } from "./save";
-import { computeEscapeProgress, computeNightFactor } from "./streetStyle";
+import { computeEscapeProgress } from "./streetStyle";
 import {
-  drawActors,
   drawHudNav,
   drawMapOverlay,
   drawMinimap,
@@ -164,7 +164,7 @@ export function createGame(
     unseen: 0,
     respect: 0,
   };
-  const camera = { x: 0, y: 0, shakeX: 0, shakeY: 0 };
+  const camera = { x: player.x, y: player.y, shakeX: 0, shakeY: 0 };
   let trauma = 0;
   let hour = 16;
   let difficulty: Difficulty = "beginner";
@@ -177,6 +177,10 @@ export function createGame(
   let onClock = true;
   let heldStory: JobId | null = null;
   let radioKind: RadioKind | null = null;
+  let dispatchIndex = 0;
+  let contract = dispatchContract(0);
+  const controlled = new Set<string>();
+  let braking = false;
   let radioPay = 0;
   let radioClock = 0;
   let radioOffer: RadioKind | null = null;
@@ -472,6 +476,11 @@ export function createGame(
 
   function radioCopy(kind: RadioKind) {
     const map: Record<RadioKind, string> = {
+      dispatch: !radioOffer && jobProg > 0
+        ? contract.kind === "Escape" && player.wanted > 0
+          ? "Lose the tail · " + contract.to.name
+          : "Drop off in " + contract.to.name
+        : "Pick up by car in " + contract.from.name + " → " + contract.to.name,
       boost: "Boost the marked car and dump it at the garage",
       shop: "Hit the marked shop and bank the bag",
       courier: "Grab the drop and run it to the marker",
@@ -485,6 +494,7 @@ export function createGame(
   }
 
   function radioPrice(kind: RadioKind) {
+    if (kind === "dispatch") return contract.pay;
     if (kind === "jump") return 260;
     if (kind === "haul") return 320;
     if (kind === "fare") return 240;
@@ -503,6 +513,9 @@ export function createGame(
   }
 
   function jobLabel() {
+    if (radioOffer === "dispatch" || (onClock && currentJob === "radio" && radioKind === "dispatch")) {
+      return "Mayhem City Dispatch · " + contract.kind;
+    }
     if (radioOffer) return "RADIO";
     if (!onClock) return "FREE";
     return "JOB";
@@ -600,7 +613,9 @@ export function createGame(
 
   function fillRadioMarkers(kind: RadioKind) {
     markers.length = 0;
-    if (kind === "boost") {
+    if (kind === "dispatch") {
+      markers.push({ ...contract.from.hub, kind: "poi" });
+    } else if (kind === "boost") {
       const pool = parked.filter((c) => !c.taken);
       const c = pool[Math.floor(Math.random() * pool.length)];
       if (c) markers.push({ x: c.x, y: c.y, kind: "car" });
@@ -640,9 +655,9 @@ export function createGame(
     }
   }
 
-  function beginRadioOffer() {
+  function beginRadioOffer(dispatch = false) {
     const kinds: RadioKind[] = ["boost", "shop", "courier", "evade", "sprint", "jump", "haul", "fare"];
-    radioOffer = kinds[Math.floor(Math.random() * kinds.length)];
+    radioOffer = dispatch || Math.random() < 0.4 ? "dispatch" : kinds[Math.floor(Math.random() * kinds.length)];
     if (radioOffer !== "fare") clearFarePed();
     radioPay = radioPrice(radioOffer);
     fillRadioMarkers(radioOffer);
@@ -795,11 +810,17 @@ export function createGame(
   function advanceJob() {
     const j = JOBS[currentJob];
     if (currentJob === "radio") {
+      if (radioKind === "dispatch") {
+        controlled.add(contract.to.name);
+        contract = dispatchContract(++dispatchIndex);
+      }
       addCash(radioPay);
       toast("JOB DONE  ·  +$" + radioPay);
       player.respect += 1;
       persist();
+      const chain = radioKind === "dispatch";
       clockOff();
+      if (chain) radioOfferIn = 4;
       return;
     }
     if (j.pay) {
@@ -1039,6 +1060,8 @@ export function createGame(
       peakWanted,
       stashUses,
       sportsUses,
+      controlled: [...controlled],
+      dispatchIndex,
     };
     writeSave(blob);
   }
@@ -1269,7 +1292,7 @@ export function createGame(
     let x = player.x + Math.cos(ang) * back;
     let y = player.y + Math.sin(ang) * back;
     const vs = viewSize();
-    if (x > camera.x - 20 && x < camera.x + vs.w + 20 && y > camera.y - 20 && y < camera.y + vs.h + 20) {
+    if (Math.abs(x - camera.x) < vs.w / 4 + vs.h / 2 + 20 && Math.abs(y - camera.y) < vs.w / 4 + vs.h / 2 + 20) {
       x = player.x + Math.cos(ang) * (back + 240);
       y = player.y + Math.sin(ang) * (back + 240);
     }
@@ -1559,7 +1582,8 @@ export function createGame(
         throttle = 0;
         brake = 0;
       } else if (touchStick) {
-        const diff = wrapAngle(Math.atan2(stick.dy, stick.dx) - v.angle);
+        const aim = isoToWorld(stick.dx, stick.dy);
+        const diff = wrapAngle(Math.atan2(aim.y, aim.x) - v.angle);
         // Pointing well behind the car: brake, which slows and then reverses, and swing
         // the nose toward the target while backing (a three-point turn), so a car nosed
         // into a wall can always back out. In front: drive toward it.
@@ -1574,6 +1598,7 @@ export function createGame(
         if (cx > 0.22) steer += 1;
       }
       const handbrake = keysHas("ShiftLeft") || keysHas("ShiftRight");
+      braking = !!brake || handbrake;
       const feel = carFeel(v.type);
       if (rampCd > 0) rampCd -= dt;
       if (air > 0) air -= dt;
@@ -1702,11 +1727,11 @@ export function createGame(
       if (charging || boostLeft > 0) {
         const dx = Math.cos(v.angle);
         const dy = Math.sin(v.angle);
-        const nightSparks = charging && !isReducedMotion() && computeNightFactor(hour) > 0.3;
+        const driftSparks = charging && !isReducedMotion();
         for (const side of [-1, 1]) {
           const x = v.x - dx * v.w / 2 - side * dy * v.h * 0.32;
           const y = v.y - dy * v.w / 2 + side * dx * v.h * 0.32;
-          if (nightSparks) {
+          if (driftSparks) {
             const spread = side * (12 + Math.random() * 34);
             pushParticle({
               x, y, vx: -dx * 65 - dy * spread, vy: -dy * 65 + dx * spread,
@@ -1742,8 +1767,10 @@ export function createGame(
         lastSkidPos = null;
       }
     } else {
-      let wx = ix;
-      let wy = iy;
+      const walk = isoToWorld(ix, iy);
+      const scale = len / (Math.hypot(walk.x, walk.y) || 1);
+      let wx = walk.x * scale;
+      let wy = walk.y * scale;
       let wlen = len;
       // Beginner "Find Mack": if the player is idle, gently pull toward Mack so random
       // WASD mash still ends at the garage instead of drifting across the map.
@@ -2071,6 +2098,24 @@ export function createGame(
       }
       if (jobProg >= 1 && dist(player.x, player.y, markers[1].x, markers[1].y) < 48) advanceJob();
     }
+    if (onClock && currentJob === "radio" && radioKind === "dispatch" && markers[0]) {
+      if (radioClock > 0) radioClock -= dt;
+      const target = markers[0];
+      const step = dispatchStep(contract.kind, jobProg > 0,
+        dist(player.x, player.y, target.x, target.y), !!player.vehicle, player.wanted, radioClock);
+      if (step === "pickup") {
+        jobProg = 1;
+        markers[0] = { ...contract.to.hub, kind: "drop" };
+        if (contract.kind === "Escape") setWanted(Math.max(2, player.wanted));
+        radioClock = contract.kind === "Turf run" ? 45 : 0;
+        toast("PICKUP · " + contract.to.name + (radioClock > 0 ? ` · ${radioClock}s` : ""));
+        sfx("job");
+      } else if (step === "complete") advanceJob();
+      else if (step === "expired") {
+        clockOff();
+        toast("TURF RUN · TIME UP");
+      }
+    }
     if (onClock && currentJob === "radio" && radioKind === "sprint") {
       radioClock -= dt;
       if (radioClock <= 0) {
@@ -2081,7 +2126,7 @@ export function createGame(
 
     if (!onClock && !radioOffer && screen === "play") {
       radioOfferIn -= dt;
-      if (radioOfferIn <= 0) beginRadioOffer();
+      if (radioOfferIn <= 0) beginRadioOffer(dispatchIndex > 0 && controlled.size < DISTRICTS.length);
     }
 
     for (const e of envelopes) {
@@ -2101,16 +2146,12 @@ export function createGame(
     camera.shakeX = (Math.random() * 2 - 1) * sh * 14 + boostKickDirX * kickMag;
     camera.shakeY = (Math.random() * 2 - 1) * sh * 14 + boostKickDirY * kickMag;
 
-    const vs = viewSize();
     const look = player.vehicle ? Math.abs(player.vehicle.speed) * (boostLeft > 0 ? 0.46 : 0.34) : 0;
-    const tx = player.x + Math.cos(player.angle) * look - vs.w / 2;
-    const ty = player.y + Math.sin(player.angle) * look - vs.h / 2;
+    const tx = player.x + Math.cos(player.angle) * look;
+    const ty = player.y + Math.sin(player.angle) * look;
     const k = 1 - Math.exp(-5.2 * dt);
     camera.x += (tx - camera.x) * k;
     camera.y += (ty - camera.y) * k;
-    camera.x = clamp(camera.x, 0, Math.max(0, WORLD.w - vs.w));
-    camera.y = clamp(camera.y, 0, Math.max(0, WORLD.h - vs.h));
-
     const car = !player.vehicle && nearestFreeCar(70);
     const mack = peds.find((p) => p.kind === "mack");
     const nearMack = mack && dist(player.x, player.y, mack.x, mack.y) < 48;
@@ -2165,6 +2206,7 @@ export function createGame(
   function snapshot(): HudSnapshot {
     const mph = player.vehicle ? Math.abs(player.vehicle.speed) * 0.22 : 0;
     const nav = currentNav();
+    const district = districtAt(player.x, player.y);
     return {
       driftCharge, boostLeft, turboMode, sillyMode, spotted,
       cash: Math.floor(player.cash),
@@ -2184,7 +2226,10 @@ export function createGame(
         ? "Saved " + new Date(lastSavedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
         : "",
       hour,
-      district: districtAt(player.x, player.y),
+      district,
+      control: controlled.size,
+      intel: controlled.has(district) ? "Your crew" :
+        DISTRICTS.find(d => d.name === district)?.crew ?? "Open",
       envelopes: envelopes.filter((e) => e.taken).length,
       envelopesTotal: envelopes.length,
       radioName: radioLabel,
@@ -2198,7 +2243,7 @@ export function createGame(
       muted: settings.muted,
       music: settings.music,
       navDist: nav ? Math.max(0, Math.round(dist(player.x, player.y, nav.x, nav.y) / 8)) : null,
-      navAngle: nav ? Math.atan2(nav.y - player.y, nav.x - player.x) : 0,
+      navAngle: nav ? isoHeading(nav.x - player.x, nav.y - player.y) : 0,
       jobLabel: jobLabel(),
       onClock,
       mackNext: mackNextLine(),
@@ -2215,6 +2260,8 @@ export function createGame(
     ctx.rect(0, 0, hud.w, hud.h);
     ctx.clip();
     ctx.scale(vs.zoom, vs.zoom);
+    ctx.translate(vs.w / 2, vs.h / 2);
+    ctx.transform(...ISO, 0, 0);
     ctx.translate(-camera.x + camera.shakeX, -camera.y + camera.shakeY);
     const state: DrawState = {
       buildings,
@@ -2229,19 +2276,18 @@ export function createGame(
       skids,
       particles,
       player,
-      camera,
+      camera, braking,
       hour,
       vs,
       nav: currentNav(),
       boostLeft,
-      lift: air,
+      lift: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
       fare: fareRiding,
       enhanced: gameStarted && screen !== "start",
       reducedMotion: isReducedMotion(),
       isTouchLayout: isTouchLayout(),
     };
-    drawWorld(ctx, state, assets);
-    drawActors(ctx, state, now);
+    drawWorld(ctx, state, assets, now);
     ctx.restore();
     if (player.wanted > 0 && gameStarted && !busted && screen === "play") {
       const g = ctx.createRadialGradient(hud.w / 2, hud.h / 2, hud.w * 0.35, hud.w / 2, hud.h / 2, hud.w * 0.72);
@@ -2293,15 +2339,21 @@ export function createGame(
     difficulty = mode;
     gameStarted = true;
     screen = "play";
-    if (fromSave) {
-      const s = loadSave();
-      if (s) applySave(s);
+    const saved = fromSave ? loadSave() : null;
+    controlled.clear();
+    for (const name of saved?.controlled ?? []) controlled.add(name);
+    dispatchIndex = saved?.dispatchIndex ?? 0;
+    contract = dispatchContract(dispatchIndex);
+    if (saved) {
+      applySave(saved);
     } else {
       onClock = true;
-      markers.length = 0;
-      markers.push({ x: MACK_POS.x, y: MACK_POS.y, kind: "mack" });
+      heldStory = null;
+      radioClock = 0;
+      clearFarePed();
+      armStory("meet");
     }
-    toast(fromSave ? "BACK IN THE CITY" : mode === "beginner" ? "BEGINNER" : "EXPERIENCED");
+    toast(saved ? "BACK IN THE CITY" : mode === "beginner" ? "BEGINNER" : "EXPERIENCED");
     canvas.focus({ preventScroll: true });
     onHud(snapshot());
   }
@@ -2562,6 +2614,18 @@ export function createGame(
   raf = requestAnimationFrame(frame);
 
   const api = {
+    startDispatch: () => {
+      clockIn("beginner");
+      const car = makeCar(2848, 2848, "coupe", Math.PI, { color: "#ff6538" });
+      car.taken = true;
+      parked.push(car);
+      Object.assign(player, { x: car.x, y: car.y, vehicle: car, angle: car.angle });
+      camera.x = car.x;
+      camera.y = car.y;
+      beginRadioOffer(true);
+      acceptRadio();
+      onHud(snapshot());
+    },
     start: (mode: Difficulty) => clockIn(mode, false),
     continue: () => clockIn(loadSave()?.difficulty ?? "beginner", true),
     respawn,
