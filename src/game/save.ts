@@ -135,8 +135,21 @@ export function writeSave(blob: SaveBlob) {
 
 export const VALID_OWNED_CAR_TYPES = new Set<CarType>(["compact", "coupe", "sedan", "van", "sport", "taxi"]);
 export const VALID_CAR_TYPES = new Set<CarType>(["compact", "coupe", "sedan", "van", "sport", "taxi", "cop"]);
+export const MAX_SAVED_OWNED_CARS = 24;
+export const STORY_JOB_ORDER: readonly JobId[] = [
+  "meet",
+  "boost1",
+  "shop1",
+  "boost2",
+  "shop2",
+  "evade",
+  "taxi",
+  "finale",
+];
 const VALID_JOB_IDS = new Set<JobId>(["meet", "boost1", "shop1", "boost2", "shop2", "evade", "taxi", "finale", "radio", "done"]);
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+/** Sentinel off-map threshold: fenced cars are parked at (-400, -400) and must not be clamped back onto the map. */
+const FENCED_OFFMAP_COORD = -200;
 
 export interface RestoredOwnedCar {
   type: CarType;
@@ -155,11 +168,13 @@ export function sanitizeOwnedCars(
   if (!Array.isArray(raw)) return [];
   const out: RestoredOwnedCar[] = [];
   for (const item of raw) {
+    if (out.length >= MAX_SAVED_OWNED_CARS) break;
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.type !== "string" || !VALID_OWNED_CAR_TYPES.has(rec.type as CarType)) continue;
     if (typeof rec.x !== "number" || !Number.isFinite(rec.x)) continue;
     if (typeof rec.y !== "number" || !Number.isFinite(rec.y)) continue;
+    if (rec.x <= FENCED_OFFMAP_COORD || rec.y <= FENCED_OFFMAP_COORD) continue;
     const x = Math.max(22, Math.min(worldW - 22, rec.x));
     const y = Math.max(22, Math.min(worldH - 180, rec.y));
     const color = typeof rec.color === "string" && HEX_COLOR_RE.test(rec.color) ? rec.color : undefined;
@@ -168,11 +183,71 @@ export function sanitizeOwnedCars(
   return out;
 }
 
+export function dedupeOwnedCars(cars: readonly RestoredOwnedCar[]): RestoredOwnedCar[] {
+  const out: RestoredOwnedCar[] = [];
+  for (const car of cars) {
+    const colorKey = (car.color ?? "").toLowerCase();
+    const isDup = out.some(
+      (prev) =>
+        prev.type === car.type &&
+        (prev.color ?? "").toLowerCase() === colorKey &&
+        Math.hypot(prev.x - car.x, prev.y - car.y) < 6,
+    );
+    if (!isDup) out.push(car);
+  }
+  return out;
+}
+
+export function findNonOverlappingSpot(
+  prefX: number,
+  prefY: number,
+  bounds: { minX: number; maxX: number; minY: number; maxY: number },
+  garageLot: { x: number; y: number; w: number; h: number },
+  occupied: readonly { x: number; y: number }[],
+  isSolid: (x: number, y: number) => boolean,
+  minSpacing = 42,
+): { x: number; y: number } {
+  const cx = Math.max(bounds.minX, Math.min(bounds.maxX, prefX));
+  const cy = Math.max(bounds.minY, Math.min(bounds.maxY, prefY));
+  const isClear = (x: number, y: number) =>
+    x >= bounds.minX &&
+    x <= bounds.maxX &&
+    y >= bounds.minY &&
+    y <= bounds.maxY &&
+    !isSolid(x, y) &&
+    occupied.every((o) => Math.hypot(x - o.x, y - o.y) >= minSpacing);
+
+  if (isClear(cx, cy)) return { x: cx, y: cy };
+
+  for (const radius of [48, 96, 144, 192]) {
+    for (let i = 0; i < 16; i++) {
+      const a = (i * Math.PI) / 8;
+      const rx = cx + Math.cos(a) * radius;
+      const ry = cy + Math.sin(a) * radius;
+      if (isClear(rx, ry)) return { x: rx, y: ry };
+    }
+  }
+
+  for (let gy = garageLot.y + 28; gy <= garageLot.y + garageLot.h + 220; gy += 48) {
+    for (let gx = garageLot.x + 28; gx <= garageLot.x + garageLot.w + 260; gx += 48) {
+      if (isClear(gx, gy)) return { x: gx, y: gy };
+    }
+  }
+  for (let gy = garageLot.y - 48; gy >= garageLot.y - 240; gy -= 48) {
+    for (let gx = garageLot.x + 28; gx <= garageLot.x + garageLot.w + 260; gx += 48) {
+      if (isClear(gx, gy)) return { x: gx, y: gy };
+    }
+  }
+
+  return { x: cx, y: cy };
+}
+
 export function normalizeSavedJob(
   jobId: unknown,
   onClock: boolean | undefined,
   jobProg: unknown,
   heldJob: unknown,
+  respect?: unknown,
 ): { jobId: JobId; onClock: boolean; jobProg: number; heldJob: JobId | null } {
   const validJob: JobId = typeof jobId === "string" && VALID_JOB_IDS.has(jobId as JobId) ? (jobId as JobId) : "meet";
   const validHeld: JobId | null =
@@ -180,7 +255,19 @@ export function normalizeSavedJob(
       ? (heldJob as JobId)
       : null;
   if (validJob === "radio") {
-    return { jobId: validHeld ?? "done", onClock: false, jobProg: 0, heldJob: null };
+    if (validHeld) {
+      return { jobId: validHeld, onClock: false, jobProg: 0, heldJob: null };
+    }
+    if (
+      typeof respect === "number" &&
+      Number.isFinite(respect) &&
+      respect >= 0 &&
+      Math.floor(respect) < STORY_JOB_ORDER.length - 1
+    ) {
+      const idx = Math.max(1, Math.floor(respect) + 1);
+      return { jobId: STORY_JOB_ORDER[idx], onClock: false, jobProg: 0, heldJob: null };
+    }
+    return { jobId: "done", onClock: false, jobProg: 0, heldJob: null };
   }
   const prog = typeof jobProg === "number" && Number.isFinite(jobProg) ? Math.max(0, Math.floor(jobProg)) : 0;
   return { jobId: validJob, onClock: onClock ?? validJob === "meet", jobProg: prog, heldJob: validHeld };

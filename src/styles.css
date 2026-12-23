@@ -323,7 +323,62 @@ canvas#game {
 }
 
 .overlay.start {
-  background: rgba(5, 7, 10, 0.55);
+  background: rgba(5, 7, 10, 0.34);
+}
+
+.overlay.start .start-card {
+  width: min(468px, 100%);
+  max-height: 100%;
+  background: rgba(14, 20, 26, 0.86);
+  backdrop-filter: blur(10px);
+  padding: 22px 24px 20px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.52);
+}
+
+.overlay.start .start-card > .mode-row {
+  bottom: -20px;
+  margin: 0 -24px -20px;
+  padding: 12px 24px 20px;
+  background: rgba(14, 20, 26, 0.94);
+}
+
+.overlay.start .start-card > .mode-row + .fine {
+  padding-top: 32px;
+}
+
+@media (max-width: 520px) and (min-height: 521px) {
+  .overlay.start .start-card {
+    padding: 18px 18px 16px;
+  }
+
+  .overlay.start .start-card h1 {
+    font-size: 36px;
+    margin: 4px 0 6px;
+  }
+
+  .overlay.start .start-card .blurb {
+    margin-bottom: 10px;
+  }
+
+  .overlay.start .start-card .feature-list {
+    margin-bottom: 14px;
+    gap: 5px;
+  }
+
+  .overlay.start .start-card > .mode-row {
+    bottom: -16px;
+    margin: 0 -18px -16px;
+    padding: 10px 18px 16px;
+  }
+
+  .overlay.start .start-card > .mode-row + .fine {
+    padding-top: 26px;
+  }
+
+  .overlay.start .btn {
+    font-size: 18px;
+    padding: 10px 20px;
+  }
 }
 
 .start-card {

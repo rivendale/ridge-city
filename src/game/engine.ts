@@ -61,6 +61,8 @@ import {
   updateEngine,
 } from "./audio";
 import {
+  dedupeOwnedCars,
+  findNonOverlappingSpot,
   hasSave,
   loadSave,
   loadSettings,
@@ -922,8 +924,12 @@ export function createGame(
     const pay = Math.floor(v.value * 2.4);
     addCash(pay);
     v.taken = false;
+    v.owned = false;
+    v.alive = false;
     v.x = -400;
     v.y = -400;
+    const idx = parked.indexOf(v);
+    if (idx >= 0) parked.splice(idx, 1);
     leaveVehicle();
     toast("FENCED  ·  +$" + pay);
     sfx("cash");
@@ -1002,7 +1008,7 @@ export function createGame(
 
   function persist() {
     if (!gameStarted) return;
-    const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory);
+    const savedJob = normalizeSavedJob(currentJob, onClock, jobProg, heldStory, player.respect);
     const ride = player.vehicle
       ? {
           type: player.vehicle.type,
@@ -1061,14 +1067,28 @@ export function createGame(
     }
   }
 
+  function placeOwnedSpot(prefX: number, prefY: number) {
+    const probe = { x: clamp(prefX, 22, WORLD.w - 22), y: clamp(prefY, 22, WORLD.h - 180) };
+    resolveSolid(probe, 21);
+    return findNonOverlappingSpot(
+      probe.x,
+      probe.y,
+      { minX: 22, maxX: WORLD.w - 22, minY: 22, maxY: WORLD.h - 180 },
+      GARAGE_DROP,
+      parked,
+      (x, y) => resolveSolid({ x, y }, 21) !== null,
+    );
+  }
+
   function applySave(s: SaveBlob) {
     player.cash = s.cash;
-    player.x = s.x;
-    player.y = s.y;
+    player.x = clamp(s.x, 18, WORLD.w - 18);
+    player.y = clamp(s.y, 18, WORLD.h - 18);
     player.respect = s.respect;
-    const normJob = normalizeSavedJob(s.jobId, s.onClock, s.jobProg, s.heldJob);
+    const normJob = normalizeSavedJob(s.jobId, s.onClock, s.jobProg, s.heldJob, s.respect);
     currentJob = normJob.jobId;
     jobProg = normJob.jobProg;
+    jobNeed = currentJob === "shop2" ? 2 : 1;
     difficulty = s.difficulty;
     hour = s.hour;
     onClock = normJob.onClock;
@@ -1097,28 +1117,23 @@ export function createGame(
       player.vehicle = v;
       player.angle = v.angle;
     }
-    let matchedLegacyRide = false;
-    for (const savedCar of sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h)) {
+    let matchedRide = false;
+    for (const savedCar of dedupeOwnedCars(sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h))) {
       if (
-        !matchedLegacyRide &&
+        !matchedRide &&
         player.vehicle &&
-        !player.vehicle.owned &&
         savedCar.type === player.vehicle.type &&
         (dist(savedCar.rawX, savedCar.rawY, player.x, player.y) < 4 || dist(savedCar.x, savedCar.y, player.x, player.y) < 4)
       ) {
-        player.vehicle.owned = true;
-        matchedLegacyRide = true;
+        if (!player.vehicle.owned) player.vehicle.owned = true;
+        matchedRide = true;
         continue;
       }
-      const restored = makeCar(savedCar.x, savedCar.y, savedCar.type, 0, {
+      const spot = placeOwnedSpot(savedCar.x, savedCar.y);
+      const restored = makeCar(spot.x, spot.y, savedCar.type, 0, {
         ...(savedCar.color ? { color: savedCar.color } : {}),
         owned: true,
       });
-      resolveSolid(restored, 21);
-      if (resolveSolid(restored, 21)) {
-        restored.x = GARAGE_DROP.x + 60;
-        restored.y = GARAGE_DROP.y + 40;
-      }
       parked.push(restored);
     }
     setWanted(s.wanted);
@@ -2143,6 +2158,7 @@ export function createGame(
       driftCharge, boostLeft, turboMode, sillyMode, spotted,
       cash: Math.floor(player.cash),
       vehicle: player.vehicle ? player.vehicle.name : "ON FOOT",
+      vehicleOwned: Boolean(player.vehicle?.owned),
       wanted: player.wanted,
       jobId: currentJob,
       jobText: jobLine(),
@@ -2287,7 +2303,8 @@ export function createGame(
       return;
     }
     addCash(-item.price);
-    const v = makeCar(GARAGE_DROP.x + 40 + Math.random() * 120, GARAGE_DROP.y + 30, type, 0, { owned: true });
+    const spot = placeOwnedSpot(GARAGE_DROP.x + 40 + Math.random() * 120, GARAGE_DROP.y + 30);
+    const v = makeCar(spot.x, spot.y, type, 0, { owned: true });
     parked.push(v);
     toast("KEYS  ·  " + v.name);
     sfx("job");

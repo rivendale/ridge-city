@@ -162,6 +162,7 @@ export interface HudSnapshot {
   spotted: boolean;
   cash: number;
   vehicle: string;
+  vehicleOwned: boolean;
   wanted: number;
   jobId: JobId;
   jobText: string;

@@ -22,6 +22,7 @@ const emptyHud: HudSnapshot = {
   spotted: false,
   cash: 0,
   vehicle: "ON FOOT",
+  vehicleOwned: false,
   wanted: 0,
   jobId: "meet",
   jobText: "Find Mack behind the garage on the south side.",
@@ -418,6 +419,10 @@ export function RidgeCity() {
               <span aria-hidden="true"> · </span>
               <a href="https://icf.games/tos" target="_blank" rel="noopener noreferrer">
                 Terms
+              </a>
+              <span aria-hidden="true"> · </span>
+              <a href="mailto:nick@icf.games">
+                Contact
               </a>
             </p>
           </div>
