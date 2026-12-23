@@ -74,7 +74,7 @@ import {
   writeSettings,
   type SaveBlob,
 } from "./save";
-import { computeEscapeProgress } from "./streetStyle";
+import { computeEscapeProgress, computeNightFactor } from "./streetStyle";
 import {
   drawActors,
   drawHudNav,
@@ -83,7 +83,6 @@ import {
   drawPoliceChevrons,
   drawWorld,
   loadAssets,
-  type Assets,
   type DrawState,
 } from "./draw";
 
@@ -191,7 +190,6 @@ export function createGame(
   let simTime = 0;
   let raf = 0;
   let running = true;
-  let assets: Assets = { asphalt: null, grass: null, water: null, props: [], ready: false };
   let settings = loadSettings();
   setMuted(settings.muted);
   setMusicOn(settings.music);
@@ -1704,10 +1702,20 @@ export function createGame(
       if (charging || boostLeft > 0) {
         const dx = Math.cos(v.angle);
         const dy = Math.sin(v.angle);
+        const nightSparks = charging && !isReducedMotion() && computeNightFactor(hour) > 0.3;
         for (const side of [-1, 1]) {
           const x = v.x - dx * v.w / 2 - side * dy * v.h * 0.32;
           const y = v.y - dy * v.w / 2 + side * dx * v.h * 0.32;
-          if (charging) emit(x, y, driftCharge >= DRIFT_READY ? "#52faff" : "#ffb837", 1);
+          if (nightSparks) {
+            const spread = side * (12 + Math.random() * 34);
+            pushParticle({
+              x, y, vx: -dx * 65 - dy * spread, vy: -dy * 65 + dx * spread,
+              life: 0.18, max: 0.18, size: 1.5, streak: true,
+              color: driftCharge >= DRIFT_READY ? "#9affff" : "#ffd078",
+            });
+          } else if (charging) {
+            emit(x, y, driftCharge >= DRIFT_READY ? "#52faff" : "#ffb837", 1);
+          }
           if (boostLeft > 0) pushParticle({
             x, y, vx: -dx * 140, vy: -dy * 140, life: 0.14, max: 0.14,
             color: "#88faff", size: 2, streak: true,
@@ -2480,9 +2488,7 @@ export function createGame(
 
   resize();
   spawnTraffic();
-  void loadAssets(ctx).then((a) => {
-    assets = a;
-  });
+  const assets = loadAssets(ctx);
 
   // Dev/media-capture hooks only. Vite DCE strips this from production builds.
   // media/capture.mjs expects them on `npm run dev` (or any non-production build).

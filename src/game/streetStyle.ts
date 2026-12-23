@@ -132,8 +132,8 @@ export function computeVehicleLightSpec(opts: {
   const nightNorm = Math.max(0, Math.min(1, opts.night / 0.72));
   const braking = opts.panic > 0 || opts.speed < -8;
   const headlightAlpha = opts.isPlayer
-    ? 0.24 + nightNorm * 0.34
-    : 0.13 + nightNorm * 0.24;
+    ? 0.24 + nightNorm * 0.4
+    : 0.13 + nightNorm * 0.27;
   const beamLength = opts.isPlayer
     ? 78 + nightNorm * 36
     : 48 + nightNorm * 24;

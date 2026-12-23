@@ -57,6 +57,18 @@ describe("street contrast & vehicle lighting helpers", () => {
     }
   });
 
+  it("keeps night beams distinct from traffic and clamps the fade at both ends", () => {
+    const alpha = (isPlayer, night) =>
+      computeVehicleLightSpec({ isPlayer, active: true, speed: 150, panic: 0, night }).headlightAlpha;
+    for (const [player, day, night] of [[true, 0.24, 0.64], [false, 0.13, 0.4]]) {
+      assert.equal(alpha(player, -1), day);
+      assert.equal(alpha(player, computeNightFactor(16)), day);
+      assert.ok(Math.abs(alpha(player, computeNightFactor(19)) - (day + night) / 2) < 1e-6);
+      assert.equal(alpha(player, computeNightFactor(23)), night);
+      assert.equal(alpha(player, 1), night);
+    }
+  });
+
   it("scales vehicle headlight and taillight specs by occupancy, braking, and time of day", () => {
     assert.equal(computeNightFactor(14), 0);
     assert.equal(computeNightFactor(22), 0.72);
