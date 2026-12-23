@@ -61,11 +61,12 @@ import {
   updateEngine,
 } from "./audio";
 import {
-  dedupeOwnedCars,
   findNonOverlappingSpot,
   hasSave,
+  HEX_COLOR_RE,
   loadSave,
   loadSettings,
+  MAX_SAVED_OWNED_CARS,
   normalizeSavedJob,
   sanitizeOwnedCars,
   VALID_CAR_TYPES,
@@ -1070,12 +1071,13 @@ export function createGame(
   function placeOwnedSpot(prefX: number, prefY: number) {
     const probe = { x: clamp(prefX, 22, WORLD.w - 22), y: clamp(prefY, 22, WORLD.h - 180) };
     resolveSolid(probe, 21);
+    const occupied = [...parked, ...traffic.filter((t) => t.alive), ...cops.filter((c) => c.alive)];
     return findNonOverlappingSpot(
       probe.x,
       probe.y,
       { minX: 22, maxX: WORLD.w - 22, minY: 22, maxY: WORLD.h - 180 },
       GARAGE_DROP,
-      parked,
+      occupied,
       (x, y) => resolveSolid({ x, y }, 21) !== null,
     );
   }
@@ -1106,7 +1108,7 @@ export function createGame(
     }
     if (s.ride && VALID_CAR_TYPES.has(s.ride.type)) {
       const rideAngle = Number.isFinite(s.ride.angle) ? s.ride.angle : 0;
-      const rideColor = typeof s.ride.color === "string" && /^#[0-9a-fA-F]{3,8}$/.test(s.ride.color) ? s.ride.color : undefined;
+      const rideColor = typeof s.ride.color === "string" && HEX_COLOR_RE.test(s.ride.color) ? s.ride.color : undefined;
       const v = makeCar(player.x, player.y, s.ride.type, rideAngle, {
         ...(rideColor ? { color: rideColor } : {}),
         hot: true,
@@ -1118,7 +1120,7 @@ export function createGame(
       player.angle = v.angle;
     }
     let matchedRide = false;
-    for (const savedCar of dedupeOwnedCars(sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h))) {
+    for (const savedCar of sanitizeOwnedCars(s.owned, WORLD.w, WORLD.h)) {
       if (
         !matchedRide &&
         player.vehicle &&
@@ -2298,6 +2300,11 @@ export function createGame(
   function buyCar(type: CarType) {
     const item = CATALOG.find((c) => c.type === type);
     if (!item) return;
+    if (parked.filter((p) => p.owned).length >= MAX_SAVED_OWNED_CARS) {
+      toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
+      sfx("click");
+      return;
+    }
     if (player.cash < item.price) {
       toast("NOT ENOUGH");
       return;
@@ -2327,7 +2334,11 @@ export function createGame(
   }
 
   function deliverCoupe() {
-    const cars = [...parked, ...traffic, ...cops].filter(v => v.alive && !v.taken);
+    if (parked.filter((p) => p.owned).length >= MAX_SAVED_OWNED_CARS) {
+      toast("GARAGE FULL · " + MAX_SAVED_OWNED_CARS + " MAX");
+      return false;
+    }
+    const cars = [...parked, ...traffic, ...cops].filter((v) => v.alive);
     for (let radius = 48; radius <= 400; radius += 24) {
       for (let i = 0; i < 16; i++) {
         const angle = player.angle + i * Math.PI / 8;
@@ -2343,7 +2354,9 @@ export function createGame(
         return true;
       }
     }
-    return false;
+    const fallback = placeOwnedSpot(player.x, player.y);
+    parked.push(makeCar(fallback.x, fallback.y, "sport", player.angle, { owned: true }));
+    return true;
   }
 
   function activateCheat(id: CheatId) {

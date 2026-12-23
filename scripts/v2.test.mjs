@@ -176,13 +176,16 @@ describe("save persistence & engine integration wiring", () => {
     mem.set("ridgecity-save-v1", JSON.stringify({ envelopes: [true, "false", {}, [], 1, false] }));
     assert.deepEqual(loadSave()?.envelopes, [true, false, false, false, false, false]);
   });
-  it("sanitizes restored owned cars (validates type, hex color, finite clamped coords, fenced drops, cap)", () => {
+  it("sanitizes restored owned cars (validates type, strict 3/6-hex color, finite clamped coords, fenced drops, dedupe before cap)", () => {
     const restored = sanitizeOwnedCars(
       [
         { type: "sport", color: "#d44b3e", x: 1200, y: 900 },
         { type: "cop", color: "#ffffff", x: 100, y: 100 },
         { type: "badtype", color: "#ffffff", x: 100, y: 100 },
         { type: "coupe", color: "javascript:alert(1)", x: -50, y: 99999 },
+        { type: "compact", color: "#12345", x: 500, y: 600 },
+        { type: "van", color: "#1234567", x: 600, y: 700 },
+        { type: "taxi", color: "#abc", x: 700, y: 800 },
         { type: "sedan", color: "#123456", x: Number.NaN, y: 400 },
         { type: "sport", color: "#d44b3e", x: -400, y: -400 },
       ],
@@ -192,27 +195,43 @@ describe("save persistence & engine integration wiring", () => {
     assert.deepEqual(restored, [
       { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
       { type: "coupe", color: undefined, x: 22, y: 3420, rawX: -50, rawY: 99999 },
+      { type: "compact", color: undefined, x: 500, y: 600, rawX: 500, rawY: 600 },
+      { type: "van", color: undefined, x: 600, y: 700, rawX: 600, rawY: 700 },
+      { type: "taxi", color: "#abc", x: 700, y: 800, rawX: 700, rawY: 800 },
     ]);
 
-    const overCap = Array.from({ length: MAX_SAVED_OWNED_CARS + 6 }, (_, i) => ({
-      type: "compact",
-      color: "#8a2d2d",
-      x: 400 + i * 60,
-      y: 800,
-    }));
-    const capped = sanitizeOwnedCars(overCap, 4800, 3600);
+    // Duplicates before the cap must be deduped first so distinct cars up to MAX_SAVED_OWNED_CARS are preserved.
+    const dupesThenDistinct = [
+      ...Array.from({ length: MAX_SAVED_OWNED_CARS }, () => ({
+        type: "sport",
+        color: "#d44b3e",
+        x: 400,
+        y: 800,
+      })),
+      ...Array.from({ length: MAX_SAVED_OWNED_CARS + 4 }, (_, i) => ({
+        type: "compact",
+        color: "#8a2d2d",
+        x: 500 + i * 60,
+        y: 800,
+      })),
+    ];
+    const capped = sanitizeOwnedCars(dupesThenDistinct, 4800, 3600);
     assert.equal(capped.length, MAX_SAVED_OWNED_CARS);
+    assert.equal(capped[0].type, "sport");
+    assert.equal(capped[1].type, "compact");
   });
-  it("deduplicates identical restored owned cars while keeping distinct cars", () => {
+  it("deduplicates only near-exact (<0.5px) owned car records while preserving nearby cars", () => {
     const deduped = dedupeOwnedCars([
       { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
       { type: "sport", color: "#d44b3e", x: 1200, y: 900, rawX: 1200, rawY: 900 },
+      { type: "sport", color: "#d44b3e", x: 1200.2, y: 900.1, rawX: 1200.2, rawY: 900.1 },
       { type: "sport", color: "#d44b3e", x: 1202, y: 901, rawX: 1202, rawY: 901 },
       { type: "sedan", color: "#2c4a7a", x: 1200, y: 900, rawX: 1200, rawY: 900 },
     ]);
-    assert.equal(deduped.length, 2);
-    assert.equal(deduped[0].type, "sport");
-    assert.equal(deduped[1].type, "sedan");
+    assert.equal(deduped.length, 3);
+    assert.equal(deduped[0].x, 1200);
+    assert.equal(deduped[1].x, 1202);
+    assert.equal(deduped[2].type, "sedan");
   });
   it("places overlapping restored owned cars and garage fallbacks at non-overlapping spots", () => {
     const bounds = { minX: 22, maxX: 4778, minY: 22, maxY: 3420 };
@@ -258,6 +277,18 @@ describe("save persistence & engine integration wiring", () => {
     });
     assert.deepEqual(normalizeSavedJob("radio", true, 0, null, 0), {
       jobId: "boost1",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", true, 0, null, 6), {
+      jobId: "finale",
+      onClock: false,
+      jobProg: 0,
+      heldJob: null,
+    });
+    assert.deepEqual(normalizeSavedJob("radio", false, 0, null, 8), {
+      jobId: "done",
       onClock: false,
       jobProg: 0,
       heldJob: null,

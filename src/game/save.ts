@@ -147,7 +147,7 @@ export const STORY_JOB_ORDER: readonly JobId[] = [
   "finale",
 ];
 const VALID_JOB_IDS = new Set<JobId>(["meet", "boost1", "shop1", "boost2", "shop2", "evade", "taxi", "finale", "radio", "done"]);
-const HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+export const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 /** Sentinel off-map threshold: fenced cars are parked at (-400, -400) and must not be clamped back onto the map. */
 const FENCED_OFFMAP_COORD = -200;
 
@@ -160,15 +160,31 @@ export interface RestoredOwnedCar {
   rawY: number;
 }
 
+export function dedupeOwnedCars(cars: readonly RestoredOwnedCar[]): RestoredOwnedCar[] {
+  const out: RestoredOwnedCar[] = [];
+  for (const car of cars) {
+    const colorKey = (car.color ?? "").toLowerCase();
+    // Near-exact tolerance (< 0.5px) deduplicates repeat save records without
+    // collapsing distinct cars spawned side-by-side in the garage lot.
+    const isDup = out.some(
+      (prev) =>
+        prev.type === car.type &&
+        (prev.color ?? "").toLowerCase() === colorKey &&
+        Math.hypot(prev.x - car.x, prev.y - car.y) < 0.5,
+    );
+    if (!isDup) out.push(car);
+  }
+  return out;
+}
+
 export function sanitizeOwnedCars(
   raw: unknown,
   worldW: number,
   worldH: number,
 ): RestoredOwnedCar[] {
   if (!Array.isArray(raw)) return [];
-  const out: RestoredOwnedCar[] = [];
+  const valid: RestoredOwnedCar[] = [];
   for (const item of raw) {
-    if (out.length >= MAX_SAVED_OWNED_CARS) break;
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
     if (typeof rec.type !== "string" || !VALID_OWNED_CAR_TYPES.has(rec.type as CarType)) continue;
@@ -178,24 +194,10 @@ export function sanitizeOwnedCars(
     const x = Math.max(22, Math.min(worldW - 22, rec.x));
     const y = Math.max(22, Math.min(worldH - 180, rec.y));
     const color = typeof rec.color === "string" && HEX_COLOR_RE.test(rec.color) ? rec.color : undefined;
-    out.push({ type: rec.type as CarType, color, x, y, rawX: rec.x, rawY: rec.y });
+    valid.push({ type: rec.type as CarType, color, x, y, rawX: rec.x, rawY: rec.y });
   }
-  return out;
-}
-
-export function dedupeOwnedCars(cars: readonly RestoredOwnedCar[]): RestoredOwnedCar[] {
-  const out: RestoredOwnedCar[] = [];
-  for (const car of cars) {
-    const colorKey = (car.color ?? "").toLowerCase();
-    const isDup = out.some(
-      (prev) =>
-        prev.type === car.type &&
-        (prev.color ?? "").toLowerCase() === colorKey &&
-        Math.hypot(prev.x - car.x, prev.y - car.y) < 6,
-    );
-    if (!isDup) out.push(car);
-  }
-  return out;
+  // Dedupe before enforcing the cap so duplicate records do not crowd out distinct cars.
+  return dedupeOwnedCars(valid).slice(0, MAX_SAVED_OWNED_CARS);
 }
 
 export function findNonOverlappingSpot(
@@ -258,6 +260,11 @@ export function normalizeSavedJob(
     if (validHeld) {
       return { jobId: validHeld, onClock: false, jobProg: 0, heldJob: null };
     }
+    // Legacy radio saves without `heldJob` carry no separate story-progress field
+    // (`respect` also increases from radio gigs and 2+ star street escapes).
+    // When `respect` is still below the 7 paid story jobs, clamp cleanly to a valid
+    // story job so Mack remains reachable; at >= 7, "done" is unavoidable without a
+    // dedicated story field because post-finale free-roam saves use the exact same shape.
     if (
       typeof respect === "number" &&
       Number.isFinite(respect) &&
