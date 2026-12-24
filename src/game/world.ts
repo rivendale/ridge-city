@@ -26,7 +26,7 @@ export const CHOP_SHOP = { x: 4020, y: 1080, w: 200, h: 150 };
 export const MOTEL = { x: 180, y: 2520, w: 160, h: 120 };
 
 export { DISTRICTS };
-export { dispatchContract, dispatchStep } from "#iso";
+export { ISO_TILE, dispatchContract, dispatchFlavor, dispatchStep } from "#iso";
 
 export const JOBS: Record<JobId, JobDef> = {
   meet: { text: "Find Mack behind the garage on the south side.", short: "Find Mack", pay: 0 },

@@ -1,4 +1,11 @@
-type Bus = { ctx: AudioContext; master: GainNode; sfx: GainNode; music: GainNode };
+type Bus = {
+  ctx: AudioContext;
+  master: GainNode;
+  compressor: DynamicsCompressorNode | null;
+  sfx: GainNode;
+  music: GainNode;
+  onStateChange?: () => void;
+};
 
 let bus: Bus | null = null;
 let muted = true;
@@ -8,24 +15,76 @@ let musicOsc: OscillatorNode[] = [];
 let engine: { osc: OscillatorNode; gain: GainNode; filter: BiquadFilterNode } | null = null;
 let siren: { a: OscillatorNode; b: OscillatorNode; g: GainNode } | null = null;
 let radioIndex = 0;
+let iOSUnlocked = false;
 const STATIONS = ["RIDGE FM", "DOCKS AM", "WEST 91"];
 
+export function isAudioNeedsResume(state: AudioContextState | "interrupted" | string): boolean {
+  return state === "suspended" || state === "interrupted";
+}
+
+function getAudioContextConstructor(): typeof AudioContext | null {
+  if (typeof window === "undefined") return null;
+  return (
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext ||
+    null
+  );
+}
+
+function pokeSilentBuffer(ctx: AudioContext) {
+  if (iOSUnlocked) return;
+  try {
+    const buf = ctx.createBuffer(1, 1, 22050);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(ctx.destination);
+    src.start(0);
+    iOSUnlocked = true;
+  } catch {
+    /* ignore in restricted environments */
+  }
+}
+
 export function unlockAudio() {
-  const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+  const Ctx = getAudioContextConstructor();
+  if (!Ctx) return null;
   if (!bus) {
     const ctx = new Ctx({ latencyHint: "interactive" });
     const master = ctx.createGain();
     const sfx = ctx.createGain();
     const music = ctx.createGain();
+    const compressor =
+      typeof ctx.createDynamicsCompressor === "function" ? ctx.createDynamicsCompressor() : null;
+    if (compressor) {
+      compressor.threshold.value = -14;
+      compressor.knee.value = 18;
+      compressor.ratio.value = 6;
+      compressor.attack.value = 0.004;
+      compressor.release.value = 0.14;
+    }
     master.gain.value = muted ? 0 : 0.7;
     sfx.gain.value = 0.9;
     music.gain.value = musicOn && !muted ? 0.22 : 0;
     sfx.connect(master);
     music.connect(master);
-    master.connect(ctx.destination);
-    bus = { ctx, master, sfx, music };
+    if (compressor) {
+      master.connect(compressor);
+      compressor.connect(ctx.destination);
+    } else {
+      master.connect(ctx.destination);
+    }
+    const onStateChange = () => {
+      if (!muted && bus && isAudioNeedsResume(bus.ctx.state)) {
+        void bus.ctx.resume().catch(() => {});
+      }
+    };
+    ctx.addEventListener?.("statechange", onStateChange);
+    bus = { ctx, master, compressor, sfx, music, onStateChange };
   }
-  if (bus.ctx.state === "suspended") void bus.ctx.resume();
+  pokeSilentBuffer(bus.ctx);
+  if (isAudioNeedsResume(bus.ctx.state)) {
+    void bus.ctx.resume().catch(() => {});
+  }
   return bus;
 }
 
@@ -229,7 +288,49 @@ export function tickMusic(dt: number) {
 }
 
 export function resumeAudio() {
-  if (bus && bus.ctx.state === "suspended") void bus.ctx.resume();
+  if (bus && isAudioNeedsResume(bus.ctx.state)) {
+    pokeSilentBuffer(bus.ctx);
+    void bus.ctx.resume().catch(() => {});
+  }
+}
+
+export function installAudioUnlock(shouldUnlock: () => boolean, onUnlocked?: () => void) {
+  if (typeof window === "undefined") return () => {};
+  const trigger = () => {
+    if (!shouldUnlock()) return;
+    const b = unlockAudio();
+    if (b) {
+      resumeAudio();
+      onUnlocked?.();
+    }
+  };
+  const onVisible = () => {
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (shouldUnlock()) resumeAudio();
+  };
+  window.addEventListener("pointerup", trigger, { passive: true });
+  window.addEventListener("touchend", trigger, { passive: true });
+  window.addEventListener("keydown", trigger, { passive: true });
+  window.addEventListener("pageshow", onVisible, { passive: true });
+  document?.addEventListener("visibilitychange", onVisible);
+  return () => {
+    window.removeEventListener("pointerup", trigger);
+    window.removeEventListener("touchend", trigger);
+    window.removeEventListener("keydown", trigger);
+    window.removeEventListener("pageshow", onVisible);
+    document?.removeEventListener("visibilitychange", onVisible);
+  };
+}
+
+export function getAudioDiagnostics() {
+  return {
+    initialized: bus !== null,
+    state: bus?.ctx.state ?? "uninitialized",
+    hasCompressor: bus?.compressor != null,
+    iOSUnlocked,
+    muted,
+    musicOn,
+  };
 }
 
 export function destroyAudio() {
@@ -244,7 +345,9 @@ export function destroyAudio() {
     engine = null;
   }
   if (bus) {
+    if (bus.onStateChange) bus.ctx.removeEventListener?.("statechange", bus.onStateChange);
     void bus.ctx.close();
     bus = null;
   }
+  iOSUnlocked = false;
 }

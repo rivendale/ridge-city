@@ -33,6 +33,8 @@ const emptyHud: HudSnapshot = {
   hour: 16,
   district: "Harbor Docks",
   control: 0,
+  controlledDistricts: [],
+  dispatchFlavor: "",
   intel: "Tide",
   envelopes: 0,
   envelopesTotal: 12,
@@ -309,6 +311,9 @@ export function RidgeCity() {
           </div>
           <div className="hud-mission">
             <div className={"mission-label" + (hud.jobLabel === "FREE" ? " free" : "")}>{hud.jobLabel}</div>
+            {hud.dispatchFlavor && (
+              <div className="hud-meta" style={{ marginTop: 2 }}>{hud.dispatchFlavor}</div>
+            )}
             <div className="mission-text">{hud.jobText}</div>
             {hud.navDist != null && hud.screen === "play" && hud.onClock && (
               <div className="nav-line">
@@ -323,9 +328,21 @@ export function RidgeCity() {
             <div role="progressbar" aria-label="District control" aria-valuenow={hud.control}
               aria-valuemin={0} aria-valuemax={DISTRICTS.length}
               style={{ display: "flex", gap: 3, marginTop: 4 }}>
-              {DISTRICTS.map((d, i) => (
-                <span key={d.name} style={{ flex: 1, height: 4, background: i < hud.control ? "#47f5ef" : "#536175" }} />
-              ))}
+              {DISTRICTS.map((d) => {
+                const owned = hud.controlledDistricts.includes(d.name);
+                const active = hud.district === d.name;
+                return (
+                  <span
+                    key={d.name}
+                    title={`${d.name} (${d.crew})`}
+                    style={{
+                      flex: 1,
+                      height: 4,
+                      background: owned ? d.neon : active ? `${d.neon}66` : "#536175",
+                    }}
+                  />
+                );
+              })}
             </div>
           </div>
         </div>

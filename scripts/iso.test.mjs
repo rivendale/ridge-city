@@ -1,8 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
-  ISO, worldToIso, isoToWorld, isoBoxFaces, isoDiamond, sortIsoDepth,
-  MAYHEM_DISTRICTS, dispatchContract, dispatchStep,
+  ISO, ISO_TILE, worldToIso, isoToWorld, isoBoxFaces, isoDiamond, sortIsoDepth,
+  worldToScreen, screenToWorld, worldToIsoTile, screenToIsoTile, pickIsoTarget,
+  isOccludedByIsoBox, computeTargetZoom, computeLookahead, stepCameraFollow,
+  MAYHEM_DISTRICTS, dispatchContract, dispatchFlavor, dispatchStep,
 } from "#iso";
 
 test("2:1 projection matches the canvas basis and inverts at any elevation", () => {
@@ -65,4 +70,92 @@ test("sortIsoDepth draws actors in front of south/east walls after wide building
   assert.ok(idx("west") < idx("bldg"), "actor behind west wall draws before building");
   assert.ok(idx("bldg") < idx("south"), "actor in front of south wall (depth 280 < 300) draws after 200x100 building");
   assert.ok(idx("bldg") < idx("east"), "actor in front of east wall draws after building");
+});
+
+test("worldToScreen <-> screenToWorld round-trips across zoom, shake, and elevation", () => {
+  const cam = { x: 2448, y: 2848, shakeX: 2.5, shakeY: -1.5 };
+  for (const zoom of [0.75, 1, 1.55]) {
+    for (const [wx, wy, z] of [[2448, 2848, 0], [2920, 2680, 10], [848, 1648, 24]]) {
+      const { sx, sy } = worldToScreen(wx, wy, cam, 960, 540, zoom, z);
+      const back = screenToWorld(sx, sy, cam, 960, 540, zoom, z);
+      assert.ok(Math.hypot(back.x - wx, back.y - wy) < 1e-9);
+    }
+  }
+});
+
+test("screenToIsoTile snaps accurately to 48px isometric tiles and clamps to world bounds", () => {
+  assert.equal(ISO_TILE, 48);
+  const cam = { x: 2880, y: 2700, shakeX: 0, shakeY: 0 };
+  const target = { x: 2920, y: 2680 };
+  const { sx, sy } = worldToScreen(target.x, target.y, cam, 1280, 720, 1.55, 0);
+  const tile = screenToIsoTile(sx, sy, cam, 1280, 720, 1.55);
+  assert.deepEqual({ tx: tile.tx, ty: tile.ty, x: tile.x, y: tile.y }, {
+    tx: Math.floor(target.x / 48),
+    ty: Math.floor(target.y / 48),
+    x: 60 * 48,
+    y: 55 * 48,
+  });
+  const oob = worldToIsoTile(-200, 99999);
+  assert.equal(oob.tx, 0);
+  assert.equal(oob.ty, 74);
+});
+
+test("pickIsoTarget hits elevated visual centers and ignores distant misses", () => {
+  const cam = { x: 2900, y: 2680, shakeX: 0, shakeY: 0 };
+  const mack = { x: 2920, y: 2680, z: 10, radius: 30, item: "mack" };
+  const car = { x: 2920, y: 2660, z: 6, radius: 28, item: "coupe" };
+  const mackVisual = worldToScreen(mack.x, mack.y, cam, 960, 540, 1.55, mack.z);
+  const hit = pickIsoTarget(mackVisual.sx, mackVisual.sy, cam, 960, 540, 1.55, [mack, car]);
+  assert.equal(hit?.item, "mack");
+  const miss = pickIsoTarget(mackVisual.sx + 200, mackVisual.sy + 200, cam, 960, 540, 1.55, [mack, car]);
+  assert.equal(miss, null);
+});
+
+test("isOccludedByIsoBox detects actors behind north/west walls within building height", () => {
+  const box = { minX: 100, maxX: 300, minY: 100, maxY: 200 };
+  assert.equal(isOccludedByIsoBox(150, 80, box, 60), true, "just north of north wall");
+  assert.equal(isOccludedByIsoBox(80, 150, box, 60), true, "just west of west wall");
+  assert.equal(isOccludedByIsoBox(150, 20, box, 60), false, "far north clears roof height");
+  assert.equal(isOccludedByIsoBox(150, 210, box, 60), false, "in front of south wall");
+  assert.equal(isOccludedByIsoBox(310, 150, box, 60), false, "in front of east wall");
+});
+
+test("camera follow and zoom damping stay smooth and clamped", () => {
+  const footZoom = computeTargetZoom(false, 0, 1, 0, 1);
+  const slowCarZoom = computeTargetZoom(true, 40, 300, 0, 1);
+  const fastBoostZoom = computeTargetZoom(true, 300, 300, 0.5, 1);
+  assert.equal(footZoom, 1.55);
+  assert.ok(slowCarZoom < footZoom && fastBoostZoom < slowCarZoom);
+  assert.equal(computeTargetZoom(false, 0, 1, 0, 9), 1.85);
+  assert.equal(computeTargetZoom(true, 300, 300, 1, 0.1), 0.65);
+
+  const look = computeLookahead(0, 0, 300, 0.5);
+  assert.ok(look.x > 100 && Math.abs(look.y) < 1e-9);
+
+  const cam = { x: 0, y: 0, zoom: 1.55 };
+  stepCameraFollow(cam, { x: 100, y: 50, zoom: 1.0 }, 1 / 60);
+  assert.ok(cam.x > 0 && cam.x < 100);
+  assert.ok(cam.y > 0 && cam.y < 50);
+  assert.ok(cam.zoom < 1.55 && cam.zoom > 1.0);
+});
+
+test("Mayhem districts expose sector codes and dispatch flavor", () => {
+  for (const d of MAYHEM_DISTRICTS) {
+    assert.match(d.code, /^[A-Z]{2}-0[1-4]$/);
+    assert.ok(d.sector.length > 0);
+  }
+  const c = dispatchContract(0);
+  assert.equal(dispatchFlavor(c), "Tide (HD-01) → Slice (BP-02)");
+});
+
+test("engine and draw wire isometric tile picking, camera damping, occlusion sightline, and audio unlock", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const engineSrc = readFileSync(join(root, "src/game/engine.ts"), "utf8");
+  const drawSrc = readFileSync(join(root, "src/game/draw.ts"), "utf8");
+  assert.match(engineSrc, /stepCameraFollow\(/);
+  assert.match(engineSrc, /screenToIsoTile\(/);
+  assert.match(engineSrc, /pickIsoTarget\(/);
+  assert.match(engineSrc, /installAudioUnlock\(/);
+  assert.match(drawSrc, /isOccludedByIsoBox\(/);
+  assert.match(drawSrc, /drawDistrictHubs\(/);
 });
