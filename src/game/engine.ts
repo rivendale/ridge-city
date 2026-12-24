@@ -1,4 +1,16 @@
-import { ISO, isoHeading, isoToWorld } from "#iso";
+import {
+  ISO,
+  ISO_TILE,
+  computeLookahead,
+  computeTargetZoom,
+  dispatchFlavor,
+  isoHeading,
+  isoToWorld,
+  pickIsoTarget,
+  screenToIsoTile,
+  stepCameraFollow,
+  type IsoPickCandidate,
+} from "#iso";
 import { isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES, type CheatId } from "./cheats";
 import { canChargeDrift, computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "./driving";
 import type {
@@ -49,6 +61,7 @@ import {
 import {
   cycleRadio,
   destroyAudio,
+  installAudioUnlock,
   radioName,
   resumeAudio,
   setMuted,
@@ -164,7 +177,13 @@ export function createGame(
     unseen: 0,
     respect: 0,
   };
-  const camera = { x: player.x, y: player.y, shakeX: 0, shakeY: 0 };
+  const camera = { x: player.x, y: player.y, zoom: 1.55, shakeX: 0, shakeY: 0 };
+  let userZoom = 1;
+  let lookX = 0;
+  let lookY = 0;
+  let hoverTile: { x: number; y: number; size: number } | null = null;
+  let tapPing: { x: number; y: number; size: number; ttl: number } | null = null;
+  let walkTarget: { x: number; y: number } | null = null;
   let trauma = 0;
   let hour = 16;
   let difficulty: Difficulty = "beginner";
@@ -259,11 +278,27 @@ export function createGame(
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     return { w: canvas.width / dpr, h: canvas.height / dpr };
   }
-  /** World window size. On foot we zoom in so the player and Mack are readable. */
+  /** World window size. Uses smoothly damped isometric zoom. */
   function viewSize() {
     const s = screenSize();
-    const zoom = player.vehicle ? 1 : 1.55;
+    const zoom = camera.zoom || 1;
     return { w: s.w / zoom, h: s.h / zoom, zoom };
+  }
+
+  function snapCamera() {
+    camera.x = player.x;
+    camera.y = player.y;
+    camera.zoom = computeTargetZoom(
+      !!player.vehicle,
+      player.vehicle?.speed ?? 0,
+      player.vehicle?.max ?? 1,
+      boostLeft,
+      userZoom,
+    );
+    lookX = 0;
+    lookY = 0;
+    walkTarget = null;
+    tapPing = null;
   }
 
   function resize() {
@@ -1363,6 +1398,7 @@ export function createGame(
     player.y = LOCKUP.y;
     player.angle = 0;
     busted = false;
+    snapCamera();
     toast("RELEASED");
   }
 
@@ -1767,11 +1803,24 @@ export function createGame(
         lastSkidPos = null;
       }
     } else {
+      if (len > 0.08) walkTarget = null;
       const walk = isoToWorld(ix, iy);
       const scale = len / (Math.hypot(walk.x, walk.y) || 1);
       let wx = walk.x * scale;
       let wy = walk.y * scale;
       let wlen = len;
+      if (wlen <= 0.08 && walkTarget) {
+        const dx = walkTarget.x - player.x;
+        const dy = walkTarget.y - player.y;
+        const d = Math.hypot(dx, dy);
+        if (d <= 12) {
+          walkTarget = null;
+        } else {
+          wx = dx / d;
+          wy = dy / d;
+          wlen = 1;
+        }
+      }
       // Beginner "Find Mack": if the player is idle, gently pull toward Mack so random
       // WASD mash still ends at the garage instead of drifting across the map.
       if (
@@ -1782,7 +1831,7 @@ export function createGame(
       ) {
         const mack = peds.find((p) => p.kind === "mack");
         if (mack) {
-          if (len <= 0.08) {
+          if (len <= 0.08 && !walkTarget) {
             mackNudgeIdle += dt;
             if (mackNudgeIdle > 0.85) {
               const dx = mack.x - player.x;
@@ -1810,11 +1859,18 @@ export function createGame(
         mackNudgeIdle = 0;
       }
       if (wlen > 0.08) {
+        const prevX = player.x;
+        const prevY = player.y;
         player.x += wx * WALK * dt;
         player.y += wy * WALK * dt;
         player.angle = Math.atan2(wy, wx);
+        const hit = resolveSolid(player, player.r);
+        if (hit && walkTarget && Math.hypot(player.x - prevX, player.y - prevY) < 0.5) {
+          walkTarget = null;
+        }
+      } else {
+        resolveSolid(player, player.r);
       }
-      resolveSolid(player, player.r);
     }
 
     if (inGaragePark(player.x, player.y)) {
@@ -2139,6 +2195,11 @@ export function createGame(
       }
     }
 
+    if (tapPing) {
+      tapPing.ttl -= dt;
+      if (tapPing.ttl <= 0) tapPing = null;
+    }
+
     trauma = Math.max(0, trauma - dt * 1.6);
     boostKick = Math.max(0, boostKick - dt);
     const sh = trauma * trauma;
@@ -2146,12 +2207,20 @@ export function createGame(
     camera.shakeX = (Math.random() * 2 - 1) * sh * 14 + boostKickDirX * kickMag;
     camera.shakeY = (Math.random() * 2 - 1) * sh * 14 + boostKickDirY * kickMag;
 
-    const look = player.vehicle ? Math.abs(player.vehicle.speed) * (boostLeft > 0 ? 0.46 : 0.34) : 0;
-    const tx = player.x + Math.cos(player.angle) * look;
-    const ty = player.y + Math.sin(player.angle) * look;
-    const k = 1 - Math.exp(-5.2 * dt);
-    camera.x += (tx - camera.x) * k;
-    camera.y += (ty - camera.y) * k;
+    const targetLook = player.vehicle
+      ? computeLookahead(player.vehicle.angle, player.vehicle.slip, player.vehicle.speed, boostLeft)
+      : { x: 0, y: 0 };
+    const kl = 1 - Math.exp(-6.5 * dt);
+    lookX += (targetLook.x - lookX) * kl;
+    lookY += (targetLook.y - lookY) * kl;
+    const targetZoom = computeTargetZoom(
+      !!player.vehicle,
+      player.vehicle?.speed ?? 0,
+      player.vehicle?.max ?? 1,
+      boostLeft,
+      userZoom,
+    );
+    stepCameraFollow(camera, { x: player.x + lookX, y: player.y + lookY, zoom: targetZoom }, dt);
     const car = !player.vehicle && nearestFreeCar(70);
     const mack = peds.find((p) => p.kind === "mack");
     const nearMack = mack && dist(player.x, player.y, mack.x, mack.y) < 48;
@@ -2228,6 +2297,11 @@ export function createGame(
       hour,
       district,
       control: controlled.size,
+      controlledDistricts: [...controlled],
+      dispatchFlavor:
+        radioOffer === "dispatch" || (onClock && currentJob === "radio" && radioKind === "dispatch")
+          ? dispatchFlavor(contract)
+          : "",
       intel: controlled.has(district) ? "Your crew" :
         DISTRICTS.find(d => d.name === district)?.crew ?? "Open",
       envelopes: envelopes.filter((e) => e.taken).length,
@@ -2286,6 +2360,13 @@ export function createGame(
       enhanced: gameStarted && screen !== "start",
       reducedMotion: isReducedMotion(),
       isTouchLayout: isTouchLayout(),
+      controlled: [...controlled],
+      dispatchRoute:
+        radioOffer === "dispatch" || (onClock && currentJob === "radio" && radioKind === "dispatch")
+          ? { from: { ...contract.from.hub, neon: contract.from.neon, crew: contract.from.crew }, to: { ...contract.to.hub, neon: contract.to.neon, crew: contract.to.crew }, kind: contract.kind }
+          : null,
+      hoverTile,
+      tapPing: tapPing ? { x: tapPing.x, y: tapPing.y, size: tapPing.size, alpha: clamp(tapPing.ttl / 1.5, 0, 1) } : null,
     };
     drawWorld(ctx, state, assets, now);
     ctx.restore();
@@ -2353,6 +2434,7 @@ export function createGame(
       clearFarePed();
       armStory("meet");
     }
+    snapCamera();
     toast(saved ? "BACK IN THE CITY" : mode === "beginner" ? "BEGINNER" : "EXPERIENCED");
     canvas.focus({ preventScroll: true });
     onHud(snapshot());
@@ -2501,6 +2583,7 @@ export function createGame(
         return;
       }
       if (code === "KeyH") edgeHorn = true;
+      if (code === "Digit0" || code === "Numpad0") userZoom = 1;
     } else cheatBuf.length = 0;
     if (mapped) held.add(mapped);
     if (code === "KeyE") edgeJack = true;
@@ -2520,7 +2603,100 @@ export function createGame(
   }
 
   const onResize = () => resize();
-  const onCanvasPointer = () => canvas.focus({ preventScroll: true });
+  let pointerDownPos: { id: number; x: number; y: number } | null = null;
+
+  function canvasCssPoint(e: { clientX: number; clientY: number }) {
+    const rect = canvas.getBoundingClientRect();
+    const s = screenSize();
+    const scaleX = rect.width > 0 ? s.w / rect.width : 1;
+    const scaleY = rect.height > 0 ? s.h / rect.height : 1;
+    return {
+      sx: (e.clientX - rect.left) * scaleX,
+      sy: (e.clientY - rect.top) * scaleY,
+      sw: s.w,
+      sh: s.h,
+    };
+  }
+
+  const onCanvasPointerDown = (e: PointerEvent) => {
+    canvas.focus({ preventScroll: true });
+    pointerDownPos = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  };
+
+  const onCanvasPointerMove = (e: PointerEvent) => {
+    if (!gameStarted || screen !== "play" || e.pointerType === "touch") {
+      hoverTile = null;
+      return;
+    }
+    const pt = canvasCssPoint(e);
+    const tile = screenToIsoTile(pt.sx, pt.sy, camera, pt.sw, pt.sh, camera.zoom, ISO_TILE, WORLD.w, WORLD.h);
+    hoverTile = { x: tile.x, y: tile.y, size: ISO_TILE };
+  };
+
+  const onCanvasPointerLeave = () => {
+    hoverTile = null;
+  };
+
+  const onCanvasPointerUp = (e: PointerEvent) => {
+    if (!pointerDownPos || pointerDownPos.id !== e.pointerId) return;
+    const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+    pointerDownPos = null;
+    if (moved > 10 || !gameStarted || screen !== "play" || busted) return;
+
+    const pt = canvasCssPoint(e);
+    const candidates: IsoPickCandidate<() => void>[] = [];
+    const mack = peds.find((p) => p.kind === "mack");
+    if (mack && (dist(player.x, player.y, mack.x, mack.y) < 58 || (onClock && currentJob === "meet" && inGaragePark(player.x, player.y)))) {
+      candidates.push({ x: mack.x, y: mack.y, z: 10, radius: 34, item: () => talkMack() });
+    }
+    if (!player.vehicle) {
+      for (const v of parked) {
+        if (v.taken || v.cop) continue;
+        if (dist(player.x, player.y, v.x, v.y) <= 110) {
+          candidates.push({ x: v.x, y: v.y, z: 6, radius: 32, item: () => enterCar(v) });
+        }
+      }
+    }
+    for (const s of shops) {
+      const door = doorOf(s.b);
+      if (dist(player.x, player.y, door.x, door.y) < 52) {
+        candidates.push({ x: door.x, y: door.y, z: 10, radius: 32, item: () => robShop(s) });
+      }
+    }
+    const picked = pickIsoTarget(pt.sx, pt.sy, camera, pt.sw, pt.sh, camera.zoom, candidates, 32);
+    if (picked) {
+      picked.item();
+      return;
+    }
+
+    const tile = screenToIsoTile(pt.sx, pt.sy, camera, pt.sw, pt.sh, camera.zoom, ISO_TILE, WORLD.w, WORLD.h);
+    tapPing = { x: tile.x, y: tile.y, size: ISO_TILE, ttl: 1.5 };
+    if (!player.vehicle) {
+      walkTarget = { x: tile.cx, y: tile.cy };
+    }
+  };
+
+  const onCanvasWheel = (e: WheelEvent) => {
+    if (!gameStarted || screen !== "play") return;
+    e.preventDefault();
+    userZoom = clamp(userZoom - Math.sign(e.deltaY) * 0.08, 0.75, 1.4);
+  };
+
+  const onVisibilityChange = () => {
+    if (document.hidden && gameStarted) persist();
+    else if (!document.hidden && !settings.muted) resumeAudio();
+    if (document.hidden) {
+      held.clear();
+      virtualHeld.clear();
+      walkTarget = null;
+      hoverTile = null;
+    }
+  };
+
+  const uninstallAudioUnlock = installAudioUnlock(
+    () => gameStarted && !settings.muted,
+    () => startEngineLoop(),
+  );
 
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "Ridge City");
@@ -2528,15 +2704,12 @@ export function createGame(
   window.addEventListener("keyup", onKeyUp, true);
   window.addEventListener("blur", onBlur);
   window.addEventListener("resize", onResize);
-  canvas.addEventListener("pointerdown", onCanvasPointer);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden && gameStarted) persist();
-    else if (!document.hidden) resumeAudio();
-    if (document.hidden) {
-      held.clear();
-      virtualHeld.clear();
-    }
-  });
+  canvas.addEventListener("pointerdown", onCanvasPointerDown);
+  canvas.addEventListener("pointermove", onCanvasPointerMove);
+  canvas.addEventListener("pointerleave", onCanvasPointerLeave);
+  canvas.addEventListener("pointerup", onCanvasPointerUp);
+  canvas.addEventListener("wheel", onCanvasWheel, { passive: false });
+  document.addEventListener("visibilitychange", onVisibilityChange);
 
   resize();
   spawnTraffic();
@@ -2620,8 +2793,7 @@ export function createGame(
       car.taken = true;
       parked.push(car);
       Object.assign(player, { x: car.x, y: car.y, vehicle: car, angle: car.angle });
-      camera.x = car.x;
-      camera.y = car.y;
+      snapCamera();
       beginRadioOffer(true);
       acceptRadio();
       onHud(snapshot());
@@ -2707,7 +2879,13 @@ export function createGame(
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("resize", onResize);
-      canvas.removeEventListener("pointerdown", onCanvasPointer);
+      canvas.removeEventListener("pointerdown", onCanvasPointerDown);
+      canvas.removeEventListener("pointermove", onCanvasPointerMove);
+      canvas.removeEventListener("pointerleave", onCanvasPointerLeave);
+      canvas.removeEventListener("pointerup", onCanvasPointerUp);
+      canvas.removeEventListener("wheel", onCanvasWheel);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      uninstallAudioUnlock();
       destroyAudio();
       if (import.meta.env.DEV) {
         delete window.__controlsTest;

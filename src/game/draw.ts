@@ -1,4 +1,4 @@
-import { worldToIso, isoHeading, isoBoxFaces, sortIsoDepth, type IsoBox } from "#iso";
+import { worldToIso, isoHeading, isoBoxFaces, isOccludedByIsoBox, sortIsoDepth, type IsoBox } from "#iso";
 import type {
   Building,
   Envelope,
@@ -16,7 +16,7 @@ import {
   computeRoadBlockSegments,
   computeVehicleLightSpec,
 } from "./streetStyle";
-import { CHOP_SHOP, DISTRICTS, DOCK_RAMP, GARAGE_BAY, GARAGE_DROP, MOTEL, PAY_SPRAY, PIER_DROP, ROAD, STEP, WORLD, hash, inGaragePark } from "./world";
+import { CHOP_SHOP, DISTRICTS, DOCK_RAMP, GARAGE_BAY, GARAGE_DROP, ISO_TILE, MOTEL, PAY_SPRAY, PIER_DROP, ROAD, STEP, WORLD, hash, inGaragePark } from "./world";
 
 export interface DrawState {
   buildings: Building[];
@@ -42,6 +42,14 @@ export interface DrawState {
   enhanced?: boolean;
   reducedMotion?: boolean;
   isTouchLayout?: boolean;
+  controlled?: string[];
+  dispatchRoute?: {
+    from: { x: number; y: number; neon: string; crew: string };
+    to: { x: number; y: number; neon: string; crew: string };
+    kind: string;
+  } | null;
+  hoverTile?: { x: number; y: number; size: number } | null;
+  tapPing?: { x: number; y: number; size: number; alpha: number } | null;
 }
 
 // Match the JPEG averages so individual decodes don't flash the whole street.
@@ -814,7 +822,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     if (!inView(pr.x - 20, pr.y - 20, 40, 40)) continue;
     scene.push({
       minX: pr.x - 1, maxX: pr.x + 1, minY: pr.y - 1, maxY: pr.y + 1,
-      draw: () => drawProp(ctx, assets, pr),
+      draw: () => drawProp(ctx, assets, pr, !!s.enhanced),
     });
   }
   function queueCar(v: Vehicle, active: boolean, siren = false) {
@@ -839,8 +847,21 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
     minX: actor.x - 1, maxX: actor.x + 1, minY: actor.y - 1, maxY: actor.y + 1,
     draw: () => drawPlayer(ctx, s, now, night),
   });
+  if (s.enhanced) {
+    drawDistrictHubs(ctx, s, now, inView);
+    drawTileReticle(ctx, s);
+  }
   drawGroundMarkers(ctx, s, now);
   for (const item of sortIsoDepth(scene)) item.draw();
+
+  if (s.enhanced) {
+    const occluded = s.buildings.some((b) => {
+      if (b.label === "GARAGE" || !inView(b.x, b.y, b.w, b.h)) return false;
+      const { z } = buildingHeight(b);
+      return isOccludedByIsoBox(actor.x, actor.y, { minX: b.x, maxX: b.x + b.w, minY: b.y, maxY: b.y + b.h }, z);
+    });
+    if (occluded) drawPlayerSilhouette(ctx, s);
+  }
 
   for (const p of s.particles) {
     ctx.globalAlpha = Math.max(0, p.life / p.max);
@@ -869,11 +890,111 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   }
 }
 
-function drawProp(ctx: CanvasRenderingContext2D, assets: Assets, pr: Prop) {
+function drawDistrictHubs(
+  ctx: CanvasRenderingContext2D,
+  s: DrawState,
+  now: number,
+  inView: (x: number, y: number, w?: number, h?: number) => boolean,
+) {
+  const pulse = 0.5 + 0.5 * Math.sin(now / 320);
+  const ownedSet = new Set(s.controlled ?? []);
+  for (const d of DISTRICTS) {
+    const hx = d.hub.x;
+    const hy = d.hub.y;
+    if (!inView(hx - 60, hy - 60, 120, 120)) continue;
+    const owned = ownedSet.has(d.name);
+    const pad = ISO_TILE;
+    const px = Math.floor(hx / pad) * pad;
+    const py = Math.floor(hy / pad) * pad;
+    ctx.save();
+    ctx.fillStyle = d.neon + (owned ? "2e" : "18");
+    ctx.fillRect(px, py, pad, pad);
+    ctx.strokeStyle = d.neon;
+    ctx.lineWidth = owned ? 2.5 : 1.5;
+    ctx.globalAlpha = 0.65 + pulse * 0.25;
+    ctx.strokeRect(px + 2, py + 2, pad - 4, pad - 4);
+    ctx.globalAlpha = 1;
+    upright(ctx, hx, hy);
+    ctx.font = "700 10px Barlow Condensed, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#0b1222";
+    ctx.fillRect(-36, -26, 72, 14);
+    ctx.strokeStyle = d.neon;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(-36, -26, 72, 14);
+    ctx.fillStyle = owned ? "#c6f06a" : d.neon;
+    ctx.fillText(`${d.crew.toUpperCase()} · ${d.code}${owned ? " ★" : ""}`, 0, -16);
+    ctx.restore();
+  }
+}
+
+function drawTileReticle(ctx: CanvasRenderingContext2D, s: DrawState) {
+  if (s.hoverTile) {
+    const { x, y, size } = s.hoverTile;
+    ctx.save();
+    ctx.fillStyle = "rgba(71, 245, 239, 0.10)";
+    ctx.fillRect(x, y, size, size);
+    ctx.strokeStyle = "rgba(71, 245, 239, 0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+    ctx.restore();
+  }
+  if (s.tapPing && s.tapPing.alpha > 0.02) {
+    const { x, y, size, alpha } = s.tapPing;
+    const inset = (1 - alpha) * 10;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = "rgba(217, 122, 50, 0.24)";
+    ctx.fillRect(x + inset, y + inset, size - inset * 2, size - inset * 2);
+    ctx.strokeStyle = "#47f5ef";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + 1, y + 1, size - 2, size - 2);
+    ctx.restore();
+  }
+}
+
+function drawPlayerSilhouette(ctx: CanvasRenderingContext2D, s: DrawState) {
+  ctx.save();
+  ctx.globalAlpha = 0.62;
+  if (s.player.vehicle) {
+    const v = s.player.vehicle;
+    ctx.translate(v.x, v.y);
+    ctx.rotate(v.angle);
+    ctx.strokeStyle = "#47f5ef";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([4, 3]);
+    rr(ctx, -v.w / 2 - 2, -v.h / 2 - 2, v.w + 4, v.h + 4, 4);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  } else {
+    upright(ctx, s.player.x, s.player.y);
+    ctx.strokeStyle = "#47f5ef";
+    ctx.lineWidth = 2;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.arc(0, -3, 11, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+function drawProp(ctx: CanvasRenderingContext2D, assets: Assets, pr: Prop, enhanced = false) {
   const img = assets.props[pr.frame];
-  if (img && img.complete) {
+  if (img && img.complete && img.naturalWidth > 0) {
     const sz = pr.kind === "tree" ? 36 : 22;
-    ctx.drawImage(img, pr.x - sz / 2, pr.y - sz / 2, sz, sz);
+    if (enhanced) {
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,0.3)";
+      ctx.beginPath();
+      ctx.ellipse(pr.x + 2, pr.y + 2, sz * 0.28, sz * 0.18, 0, 0, Math.PI * 2);
+      ctx.fill();
+      upright(ctx, pr.x, pr.y);
+      ctx.drawImage(img, -sz / 2, -sz * 0.78, sz, sz);
+      ctx.restore();
+    } else {
+      ctx.drawImage(img, pr.x - sz / 2, pr.y - sz / 2, sz, sz);
+    }
   } else {
     ctx.fillStyle =
       pr.kind === "tree" ? "#2f5a3a" : pr.kind === "hydrant" ? "#b83a32" : "#3a4148";
@@ -886,14 +1007,36 @@ function drawProp(ctx: CanvasRenderingContext2D, assets: Assets, pr: Prop) {
 function drawGroundMarkers(ctx: CanvasRenderingContext2D, s: DrawState, now: number) {
   const pulse = 0.45 + 0.55 * Math.sin(now / 220);
   for (const m of s.markers) {
-    ctx.beginPath();
-    ctx.fillStyle = `rgba(217,122,50,${0.2 + pulse * 0.25})`;
-    ctx.arc(m.x, m.y, 28 + pulse * 10, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.beginPath();
-    ctx.fillStyle = "#d97a32";
-    ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
-    ctx.fill();
+    if (s.enhanced) {
+      const col = m.kind === "drop" ? "#47f5ef" : m.kind === "car" ? "#ffda59" : m.kind === "shop" ? "#ff67ce" : "#d97a32";
+      const half = 22 + pulse * 6;
+      ctx.save();
+      ctx.fillStyle = col + "28";
+      ctx.fillRect(m.x - half, m.y - half, half * 2, half * 2);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(m.x - half, m.y - half, half * 2, half * 2);
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(m.x, m.y, 7, 0, Math.PI * 2);
+      ctx.fill();
+      upright(ctx, m.x, m.y);
+      const beam = ctx.createLinearGradient(0, 0, 0, -48);
+      beam.addColorStop(0, col + "aa");
+      beam.addColorStop(1, col + "00");
+      ctx.fillStyle = beam;
+      ctx.fillRect(-5, -48, 10, 48);
+      ctx.restore();
+    } else {
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(217,122,50,${0.2 + pulse * 0.25})`;
+      ctx.arc(m.x, m.y, 28 + pulse * 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.fillStyle = "#d97a32";
+      ctx.arc(m.x, m.y, 8, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   drawWorldNav(ctx, s, now);
   for (const e of s.envelopes) {
@@ -1225,12 +1368,23 @@ export function drawMapOverlay(ctx: CanvasRenderingContext2D, s: DrawState, vs: 
   const sy = mh / WORLD.h;
   ctx.fillStyle = "#1a261c";
   ctx.fillRect(mx, my, mw, mh);
+  const ownedSet = new Set(s.controlled ?? []);
   for (const d of DISTRICTS) {
-    ctx.fillStyle = d.neon + "33";
+    const owned = ownedSet.has(d.name);
+    ctx.fillStyle = d.neon + (owned ? "40" : "24");
     ctx.fillRect(mx + d.x * sx, my + d.y * sy, d.w * sx, d.h * sy);
+    ctx.strokeStyle = d.neon + (owned ? "aa" : "44");
+    ctx.lineWidth = owned ? 2 : 1;
+    ctx.strokeRect(mx + d.x * sx, my + d.y * sy, d.w * sx, d.h * sy);
     ctx.fillStyle = d.neon;
     ctx.font = "bold 13px sans-serif";
-    ctx.fillText(d.name, mx + d.x * sx + 8, my + d.y * sy + 46, d.w * sx - 16);
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `${d.name} · ${d.crew.toUpperCase()}${owned ? " ★" : ""}`,
+      mx + d.x * sx + 8,
+      my + d.y * sy + 44,
+      d.w * sx - 16,
+    );
   }
   ctx.fillStyle = "#3a4148";
   for (let x = 0; x < WORLD.w; x += STEP) ctx.fillRect(mx + x * sx, my, ROAD * sx, mh);
@@ -1245,6 +1399,33 @@ export function drawMapOverlay(ctx: CanvasRenderingContext2D, s: DrawState, vs: 
       ctx.fillText(b.label, mx + (b.x + b.w / 2) * sx, my + (b.y + b.h / 2) * sy);
       ctx.fillStyle = "#2a333a";
     }
+  }
+  if (s.dispatchRoute) {
+    ctx.save();
+    ctx.strokeStyle = s.dispatchRoute.to.neon;
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 4]);
+    ctx.beginPath();
+    ctx.moveTo(mx + s.dispatchRoute.from.x * sx, my + s.dispatchRoute.from.y * sy);
+    ctx.lineTo(mx + s.dispatchRoute.to.x * sx, my + s.dispatchRoute.to.y * sy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+  for (const d of DISTRICTS) {
+    const hx = mx + d.hub.x * sx;
+    const hy = my + d.hub.y * sy;
+    ctx.fillStyle = "#0b1222";
+    ctx.strokeStyle = d.neon;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(hx, hy - 5);
+    ctx.lineTo(hx + 5, hy);
+    ctx.lineTo(hx, hy + 5);
+    ctx.lineTo(hx - 5, hy);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
   }
   ctx.fillStyle = "#d97a32";
   for (const m of s.markers) {

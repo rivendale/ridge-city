@@ -173,6 +173,8 @@ export interface HudSnapshot {
   hour: number;
   district: string;
   control: number;
+  controlledDistricts: string[];
+  dispatchFlavor: string;
   intel: string;
   envelopes: number;
   envelopesTotal: number;
