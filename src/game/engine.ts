@@ -755,6 +755,7 @@ export function createGame(
   }
 
   function enterCar(v: Vehicle) {
+    walkTarget = null;
     v.taken = true;
     v.hot = true;
     v.speed = Math.max(v.speed, 90);
@@ -803,6 +804,7 @@ export function createGame(
   }
 
   function robShop(s: (typeof shops)[number]) {
+    if (player.vehicle) return;
     if (s.robbed && s.cooldown > 0) {
       toast("ALREADY HIT");
       return;
@@ -2619,6 +2621,7 @@ export function createGame(
   }
 
   const onCanvasPointerDown = (e: PointerEvent) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
     canvas.focus({ preventScroll: true });
     pointerDownPos = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
@@ -2665,6 +2668,7 @@ export function createGame(
     }
     const picked = pickIsoTarget(pt.sx, pt.sy, camera, pt.sw, pt.sh, camera.zoom, candidates, 32);
     if (picked) {
+      walkTarget = null;
       picked.item();
       return;
     }
