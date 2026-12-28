@@ -74,6 +74,277 @@ export const CAR_COLORS = [
 
 export const DOCK_RAMP = { x: 1648, y: 2830, w: 92, h: 40 };
 
+export interface StuntRamp {
+  id: string;
+  district: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const STUNT_RAMPS: readonly StuntRamp[] = [
+  { id: "dock", district: "Harbor Docks", name: "Dock Ramp", ...DOCK_RAMP },
+  { id: "bricktown", district: "Bricktown Pizzerias", name: "Oven Alley Ramp", x: 880, y: 828, w: 92, h: 40 },
+  { id: "neon", district: "Neon Row", name: "Neon Strip Ramp", x: 2500, y: 1628, w: 92, h: 40 },
+  { id: "foundry", district: "Foundry Yards", name: "Foundry Spur Ramp", x: 3680, y: 1228, w: 92, h: 40 },
+];
+
+export const STUNT_CHAIN_TIME_LIMIT = 75;
+export const STUNT_CHAIN_BASE_PAY = 360;
+
+/** Select 3 distinct district ramps starting near (startX, startY). */
+export function buildStuntChainRoute(startX: number, startY: number): StuntRamp[] {
+  let nearestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < STUNT_RAMPS.length; i++) {
+    const r = STUNT_RAMPS[i];
+    const d = Math.hypot(r.x + r.w / 2 - startX, r.y + r.h / 2 - startY);
+    if (d < bestDist) {
+      bestDist = d;
+      nearestIdx = i;
+    }
+  }
+  return [
+    STUNT_RAMPS[nearestIdx],
+    STUNT_RAMPS[(nearestIdx + 1) % STUNT_RAMPS.length],
+    STUNT_RAMPS[(nearestIdx + 2) % STUNT_RAMPS.length],
+  ];
+}
+
+/** Validate ramp launch speed/heading and compute escalating style combo bonus. */
+export function scoreStuntChainStep(
+  stepIndex: number,
+  speed: number,
+  cosHeading: number,
+): { cleared: boolean; comboBonus: number } {
+  if (speed <= 155 || cosHeading <= 0.45) {
+    return { cleared: false, comboBonus: 0 };
+  }
+  const idx = Math.max(0, Math.floor(stepIndex));
+  return { cleared: true, comboBonus: 60 + idx * 50 };
+}
+
+export interface TimeTrialCheckpoint {
+  x: number;
+  y: number;
+  district: string;
+}
+
+export interface TimeTrialRoute {
+  id: string;
+  name: string;
+  timeLimit: number;
+  goldRemaining: number;
+  silverPay: number;
+  goldPay: number;
+  checkpoints: readonly TimeTrialCheckpoint[];
+}
+
+export const TIME_TRIAL_ROUTES: readonly TimeTrialRoute[] = [
+  {
+    id: "harbor-brick-dash",
+    name: "Harbor to Bricktown Dash",
+    timeLimit: 60,
+    goldRemaining: 22,
+    silverPay: 300,
+    goldPay: 450,
+    checkpoints: [
+      { x: 2448, y: 2448, district: "Harbor Docks" },
+      { x: 1648, y: 2448, district: "Harbor Docks" },
+      { x: 848, y: 2048, district: "Bricktown Pizzerias" },
+      { x: 848, y: 1248, district: "Bricktown Pizzerias" },
+    ],
+  },
+  {
+    id: "neon-loop",
+    name: "Neon Row Circuit",
+    timeLimit: 58,
+    goldRemaining: 20,
+    silverPay: 320,
+    goldPay: 480,
+    checkpoints: [
+      { x: 2048, y: 1648, district: "Neon Row" },
+      { x: 2048, y: 848, district: "Neon Row" },
+      { x: 2848, y: 848, district: "Neon Row" },
+      { x: 2848, y: 1648, district: "Neon Row" },
+    ],
+  },
+  {
+    id: "foundry-express",
+    name: "Foundry Express",
+    timeLimit: 62,
+    goldRemaining: 22,
+    silverPay: 340,
+    goldPay: 510,
+    checkpoints: [
+      { x: 2848, y: 2048, district: "Neon Row" },
+      { x: 3648, y: 2048, district: "Foundry Yards" },
+      { x: 3648, y: 1248, district: "Foundry Yards" },
+      { x: 4048, y: 848, district: "Foundry Yards" },
+    ],
+  },
+];
+
+export function buildTimeTrialRoute(index: number): TimeTrialRoute {
+  const safe = ((Math.floor(index) % TIME_TRIAL_ROUTES.length) + TIME_TRIAL_ROUTES.length) % TIME_TRIAL_ROUTES.length;
+  return TIME_TRIAL_ROUTES[safe];
+}
+
+export function evaluateTimeTrialTier(
+  remainingSec: number,
+  goldRemaining: number,
+): { tier: "GOLD" | "SILVER" | "EXPIRED"; payMultiplier: number } {
+  if (remainingSec <= 0) return { tier: "EXPIRED", payMultiplier: 0 };
+  if (remainingSec >= goldRemaining) return { tier: "GOLD", payMultiplier: 1.5 };
+  return { tier: "SILVER", payMultiplier: 1.0 };
+}
+
+export const COURIER_MAX_ARMOR = 3;
+export const COURIER_INTERCEPT_PAY = 420;
+export const COURIER_SPAWNS: readonly { x: number; y: number; angle: number; dir: number }[] = [
+  { x: 2048, y: 2048, angle: 0, dir: 1 },
+  { x: 1248, y: 1648, angle: Math.PI / 2, dir: 1 },
+  { x: 2848, y: 1248, angle: Math.PI, dir: -1 },
+  { x: 3648, y: 2048, angle: -Math.PI / 2, dir: -1 },
+];
+
+export interface CourierNavState {
+  axis: "x" | "y";
+  turnCd: number;
+  stuckT: number;
+  stuckStage: number;
+  anchorX: number;
+  anchorY: number;
+}
+
+export function createCourierNavState(van: { x: number; y: number; angle: number }): CourierNavState {
+  return {
+    axis: Math.abs(Math.cos(van.angle)) >= Math.abs(Math.sin(van.angle)) ? "x" : "y",
+    turnCd: 0.6,
+    stuckT: 0,
+    stuckStage: 0,
+    anchorX: van.x,
+    anchorY: van.y,
+  };
+}
+
+/**
+ * Step the Armored Courier Van along the road grid:
+ * - Turns onto both horizontal and vertical roads at intersections
+ * - Reverses before reaching world/water bounds [160, WORLD.w - 160] x [160, WORLD.h - 320]
+ * - Recovers cleanly if blocked (reversing direction first before snapping, and never teleporting while pinned)
+ */
+export function stepCourierVan(
+  van: Vehicle,
+  nav: CourierNavState,
+  dt: number,
+  resolveSolidFn: (ent: { x: number; y: number; speed?: number; angle?: number }, rad: number) => unknown,
+  rand: () => number = Math.random,
+  pinned = false,
+) {
+  const minX = 160;
+  const maxX = WORLD.w - 160;
+  const minY = 160;
+  const maxY = WORLD.h - 320;
+
+  nav.turnCd = Math.max(0, nav.turnCd - dt);
+
+  if (nav.axis === "x") {
+    if (van.x <= minX + 20) van.dir = 1;
+    else if (van.x >= maxX - 20) van.dir = -1;
+  } else {
+    if (van.y <= minY + 20) van.dir = 1;
+    else if (van.y >= maxY - 20) van.dir = -1;
+  }
+
+  const atIntersection = onVertRoad(van.x) && onHorzRoad(van.y);
+  if (atIntersection && nav.turnCd <= 0 && rand() < 0.48) {
+    nav.axis = nav.axis === "x" ? "y" : "x";
+    if (nav.axis === "x") {
+      if (van.x <= minX + 180) van.dir = 1;
+      else if (van.x >= maxX - 180) van.dir = -1;
+      else van.dir = rand() < 0.5 ? 1 : -1;
+    } else {
+      if (van.y <= minY + 180) van.dir = 1;
+      else if (van.y >= maxY - 180) van.dir = -1;
+      else van.dir = rand() < 0.5 ? 1 : -1;
+    }
+    nav.turnCd = 1.6;
+  }
+
+  const targetAngle =
+    nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+  const diff = Math.atan2(Math.sin(targetAngle - van.angle), Math.cos(targetAngle - van.angle));
+  van.angle += diff * Math.min(1, 6 * dt);
+
+  if (nav.axis === "x") {
+    van.y += (snapRoadY(van.y) - van.y) * Math.min(1, 2.5 * dt);
+  } else {
+    van.x += (snapRoadX(van.x) - van.x) * Math.min(1, 2.5 * dt);
+  }
+
+  const wantSpeed = 148;
+  van.speed += (wantSpeed - van.speed) * Math.min(1, 2 * dt);
+  van.x += Math.cos(van.angle) * van.speed * dt;
+  van.y += Math.sin(van.angle) * van.speed * dt;
+
+  const hit = resolveSolidFn(van, 16);
+
+  if (van.x < minX) {
+    van.x = minX;
+    if (nav.axis === "x") van.dir = 1;
+  } else if (van.x > maxX) {
+    van.x = maxX;
+    if (nav.axis === "x") van.dir = -1;
+  }
+  if (van.y < minY) {
+    van.y = minY;
+    if (nav.axis === "y") van.dir = 1;
+  } else if (van.y > maxY) {
+    van.y = maxY;
+    if (nav.axis === "y") van.dir = -1;
+  }
+
+  if (pinned) {
+    nav.stuckT = 0;
+    nav.stuckStage = 0;
+    nav.anchorX = van.x;
+    nav.anchorY = van.y;
+    return;
+  }
+
+  nav.stuckT += dt;
+  if (nav.stuckT >= 0.75) {
+    const moved = Math.hypot(van.x - nav.anchorX, van.y - nav.anchorY);
+    nav.stuckT = 0;
+    nav.anchorX = van.x;
+    nav.anchorY = van.y;
+    if (moved < 12 || (hit && moved < 24)) {
+      if (nav.stuckStage === 0) {
+        // First recovery attempt: reverse direction on current axis without teleporting.
+        van.dir = van.dir >= 0 ? -1 : 1;
+        van.angle =
+          nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        nav.stuckStage = 1;
+      } else {
+        // Second consecutive stall: switch axis and snap onto nearest road center.
+        van.dir = van.dir >= 0 ? -1 : 1;
+        nav.axis = nav.axis === "x" ? "y" : "x";
+        van.x = Math.max(minX, Math.min(maxX, snapRoadX(van.x)));
+        van.y = Math.max(minY, Math.min(maxY, snapRoadY(van.y)));
+        van.angle =
+          nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        nav.stuckStage = 0;
+      }
+      nav.turnCd = 1.2;
+    } else {
+      nav.stuckStage = 0;
+    }
+  }
+}
+
 export function carFeel(type: CarType) {
   if (type === "sport") return { slide: 1.75, plant: 0.22, shove: 0.12, calm: false };
   if (type === "coupe") return { slide: 1.15, plant: 0.4, shove: 0.15, calm: false };

@@ -19,7 +19,19 @@ export type JobId =
   | "radio"
   | "done";
 
-export type RadioKind = "dispatch" | "boost" | "shop" | "courier" | "evade" | "sprint" | "jump" | "haul" | "fare";
+export type RadioKind =
+  | "dispatch"
+  | "boost"
+  | "shop"
+  | "courier"
+  | "evade"
+  | "sprint"
+  | "jump"
+  | "haul"
+  | "fare"
+  | "stunt_chain"
+  | "time_trial"
+  | "courier_intercept";
 
 export type MarkerKind = "mack" | "car" | "shop" | "drop" | "poi" | "envelope";
 
@@ -88,6 +100,9 @@ export interface Vehicle {
   slip: number;
   /** Game time (seconds) when this police car last added a wanted star; -1 if never. */
   wantedStarAt: number;
+  interceptor?: boolean;
+  courier?: boolean;
+  roadblockId?: number;
 }
 
 export interface Ped {
@@ -146,6 +161,8 @@ export interface Prop {
   r: number;
   block: boolean;
   frame: number;
+  roadblock?: boolean;
+  roadblockId?: number;
 }
 
 export interface JobDef {
@@ -197,6 +214,14 @@ export interface HudSnapshot {
   escapeProgress: number;
   cooling: boolean;
   saveNote: string;
+  mpStatus: "offline" | "connecting" | "online" | "fallback";
+  mpRoom: string;
+  mpLastRoom: string;
+  mpHumans: number;
+  heatTier: number;
+  heatLabel: string;
+  missionTimer: number | null;
+  missionTier: string;
 }
 
 export interface ControlsProbe {

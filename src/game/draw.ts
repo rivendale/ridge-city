@@ -16,7 +16,8 @@ import {
   computeRoadBlockSegments,
   computeVehicleLightSpec,
 } from "./streetStyle";
-import { CHOP_SHOP, DISTRICTS, DOCK_RAMP, GARAGE_BAY, GARAGE_DROP, ISO_TILE, MOTEL, PAY_SPRAY, PIER_DROP, ROAD, STEP, WORLD, hash, inGaragePark } from "./world";
+import { CHOP_SHOP, DISTRICTS, GARAGE_BAY, GARAGE_DROP, ISO_TILE, MOTEL, PAY_SPRAY, PIER_DROP, ROAD, STEP, STUNT_RAMPS, WORLD, carStats, hash, inGaragePark } from "./world";
+import { colorIdxToCarColor, vehicleKindToCarType, type InterpolatedRemotePlayer } from "./worldMp";
 
 export interface DrawState {
   buildings: Building[];
@@ -50,6 +51,12 @@ export interface DrawState {
   } | null;
   hoverTile?: { x: number; y: number; size: number } | null;
   tapPing?: { x: number; y: number; size: number; alpha: number } | null;
+  remotePlayers?: InterpolatedRemotePlayer[];
+  courierVan?: { vehicle: Vehicle; armor: number; maxArmor: number } | null;
+  briefcase?: { x: number; y: number } | null;
+  trialCheckpoints?: { points: readonly { x: number; y: number }[]; index: number } | null;
+  activeRampId?: string | null;
+  sirenRate?: number;
 }
 
 // Match the JPEG averages so individual decodes don't flash the whole street.
@@ -122,6 +129,7 @@ export interface CarLightOptions {
   isPlayer?: boolean;
   night?: number;
   reducedMotion?: boolean;
+  sirenRate?: number;
 }
 
 export function drawCar(
@@ -183,9 +191,10 @@ export function drawCar(
   if (siren && !c.block && (c.distracted ?? 0) <= 0) {
     const nightNorm = Math.max(0, Math.min(1, (lightOpts?.night ?? 0) / 0.72));
     const baseAlpha = 0.14 + nightNorm * (0.28 - 0.14);
+    const sirenRate = lightOpts?.sirenRate ?? 1;
     const redMix = lightOpts?.reducedMotion
       ? 0.5
-      : 0.5 + 0.5 * Math.sin((now / 1000) * Math.PI * 2 * 1.5);
+      : 0.5 + 0.5 * Math.sin(((now * sirenRate) / 1000) * Math.PI * 2 * 1.5);
     const redAlpha = baseAlpha * redMix;
     const blueAlpha = baseAlpha * (1 - redMix);
     if (redAlpha > 0.005) {
@@ -320,9 +329,20 @@ export function drawCar(
   if (type === "van") {
     ctx.fillStyle = "rgba(0,0,0,0.18)";
     ctx.fillRect(-w / 2 + 3, -h / 2 + 3, 6, h - 6);
+    if (c.courier) {
+      ctx.fillStyle = "#ffda59";
+      ctx.fillRect(-w / 2 + 2, -2, w - 4, 4);
+    }
+  }
+  if (c.interceptor) {
+    ctx.fillStyle = "#161d29";
+    ctx.fillRect(-w / 2 + 2, -h / 2 + 2, w * 0.44, h - 4);
+    ctx.fillStyle = "#47f5ef";
+    ctx.fillRect(-w / 2 + 3, -1.2, w - 6, 2.4);
   }
   if (siren || type === "cop") {
-    const on = lightOpts?.reducedMotion ? true : Math.sin(now / 85) > 0;
+    const sirenRate = lightOpts?.sirenRate ?? 1;
+    const on = lightOpts?.reducedMotion ? true : Math.sin((now * sirenRate) / 85) > 0;
     ctx.fillStyle = "#1a2026";
     ctx.fillRect(-7, -h / 2 - 4.4, 14, 4.4);
     ctx.fillStyle = on ? "#e23d3d" : "#2c4fd6";
@@ -766,21 +786,34 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   ctx.fillText("DROP", PIER_DROP.x + 50, PIER_DROP.y + 70);
   ctx.fillText("DROP", PIER_DROP.x + 142, PIER_DROP.y + 70);
 
-  ctx.fillStyle = "#c9a24a";
-  ctx.fillRect(DOCK_RAMP.x, DOCK_RAMP.y, DOCK_RAMP.w, DOCK_RAMP.h);
-  ctx.fillStyle = "#f2e2a0";
-  for (let i = 0; i < 5; i++) ctx.fillRect(DOCK_RAMP.x + 8 + i * 16, DOCK_RAMP.y + 6, 8, DOCK_RAMP.h - 12);
-  ctx.fillStyle = "#1a1c20";
-  ctx.beginPath();
-  ctx.moveTo(DOCK_RAMP.x + DOCK_RAMP.w - 6, DOCK_RAMP.y + 4);
-  ctx.lineTo(DOCK_RAMP.x + DOCK_RAMP.w + 16, DOCK_RAMP.y + DOCK_RAMP.h / 2);
-  ctx.lineTo(DOCK_RAMP.x + DOCK_RAMP.w - 6, DOCK_RAMP.y + DOCK_RAMP.h - 4);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = "#d97a32";
-  ctx.font = "700 11px Barlow Condensed, sans-serif";
-  ctx.textAlign = "center";
-  ctx.fillText("RAMP", DOCK_RAMP.x + DOCK_RAMP.w / 2, DOCK_RAMP.y + 16);
+  for (const ramp of STUNT_RAMPS) {
+    if (!inView(ramp.x - 20, ramp.y - 20, ramp.w + 40, ramp.h + 40)) continue;
+    const active = s.activeRampId === ramp.id;
+    ctx.fillStyle = active ? "#e8c04d" : "#c9a24a";
+    ctx.fillRect(ramp.x, ramp.y, ramp.w, ramp.h);
+    ctx.fillStyle = active ? "#fff2a8" : "#f2e2a0";
+    for (let i = 0; i < 5; i++) ctx.fillRect(ramp.x + 8 + i * 16, ramp.y + 6, 8, ramp.h - 12);
+    ctx.fillStyle = "#1a1c20";
+    ctx.beginPath();
+    ctx.moveTo(ramp.x + ramp.w - 6, ramp.y + 4);
+    ctx.lineTo(ramp.x + ramp.w + 16, ramp.y + ramp.h / 2);
+    ctx.lineTo(ramp.x + ramp.w - 6, ramp.y + ramp.h - 4);
+    ctx.closePath();
+    ctx.fill();
+    if (active) {
+      const pulse = 0.55 + 0.45 * Math.sin(now / 150);
+      ctx.save();
+      ctx.strokeStyle = "#47f5ef";
+      ctx.lineWidth = 2.5;
+      ctx.globalAlpha = pulse;
+      ctx.strokeRect(ramp.x - 4, ramp.y - 4, ramp.w + 8, ramp.h + 8);
+      ctx.restore();
+    }
+    ctx.fillStyle = active ? "#0b1222" : "#d97a32";
+    ctx.font = "700 11px Barlow Condensed, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("RAMP", ramp.x + ramp.w / 2, ramp.y + 16);
+  }
 
   const scene: (IsoBox & { draw: () => void })[] = [];
   for (const b of s.buildings) {
@@ -834,7 +867,58 @@ export function drawWorld(ctx: CanvasRenderingContext2D, s: DrawState, assets: A
   }
   for (const v of s.parked) if (!v.taken) queueCar(v, false);
   for (const v of s.traffic) if (v.alive) queueCar(v, true);
-  for (const v of s.cops) if (v.alive) queueCar(v, true, s.player.wanted > 0);
+  for (const v of s.cops) {
+    if (!v.alive || !inView(v.x, v.y)) continue;
+    scene.push({
+      minX: v.x - 1, maxX: v.x + 1, minY: v.y - 1, maxY: v.y + 1,
+      draw: () =>
+        drawCar(ctx, v, s.player.wanted > 0, now, false, {
+          active: true,
+          night,
+          reducedMotion: s.reducedMotion,
+          sirenRate: s.sirenRate ?? 1,
+        }),
+    });
+  }
+  if (s.courierVan && s.courierVan.vehicle.alive && inView(s.courierVan.vehicle.x, s.courierVan.vehicle.y)) {
+    const cv = s.courierVan.vehicle;
+    const armor = s.courierVan.armor;
+    const maxArmor = s.courierVan.maxArmor;
+    scene.push({
+      minX: cv.x - 1, maxX: cv.x + 1, minY: cv.y - 1, maxY: cv.y + 1,
+      draw: () => {
+        drawCar(ctx, cv, false, now, false, { active: true, night, reducedMotion: s.reducedMotion });
+        ctx.save();
+        upright(ctx, cv.x, cv.y);
+        ctx.fillStyle = "#0b1222e0";
+        ctx.fillRect(-30, -34, 60, 15);
+        ctx.strokeStyle = "#ffda59";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(-30, -34, 60, 15);
+        ctx.fillStyle = "#ffda59";
+        ctx.font = "700 9px Barlow Condensed, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("ARMORED", 0, -24);
+        for (let i = 0; i < maxArmor; i++) {
+          ctx.fillStyle = i < armor ? "#ffda59" : "#2d3748";
+          ctx.fillRect(-18 + i * 13, -18, 10, 3);
+        }
+        ctx.restore();
+      },
+    });
+  }
+  if (s.remotePlayers) {
+    for (const rp of s.remotePlayers) {
+      if (!inView(rp.x, rp.z)) continue;
+      scene.push({
+        minX: rp.x - 1,
+        maxX: rp.x + 1,
+        minY: rp.z - 1,
+        maxY: rp.z + 1,
+        draw: () => drawRemotePlayer(ctx, rp, now, night, !!s.reducedMotion),
+      });
+    }
+  }
   for (const p of s.peds) {
     if (!inView(p.x, p.y)) continue;
     scene.push({
@@ -997,11 +1081,99 @@ function drawProp(ctx: CanvasRenderingContext2D, assets: Assets, pr: Prop, enhan
     }
   } else {
     ctx.fillStyle =
-      pr.kind === "tree" ? "#2f5a3a" : pr.kind === "hydrant" ? "#b83a32" : "#3a4148";
+      pr.kind === "tree"
+        ? "#2f5a3a"
+        : pr.kind === "hydrant"
+          ? "#b83a32"
+          : pr.kind === "cone"
+            ? "#ff7a2e"
+            : pr.kind === "barrier"
+              ? "#d8dde2"
+              : "#3a4148";
     ctx.beginPath();
     ctx.arc(pr.x, pr.y, pr.r * 0.7, 0, Math.PI * 2);
     ctx.fill();
   }
+}
+
+function drawRemotePlayer(
+  ctx: CanvasRenderingContext2D,
+  rp: InterpolatedRemotePlayer,
+  now: number,
+  night: number,
+  reducedMotion: boolean,
+) {
+  const color = colorIdxToCarColor(rp.colorIdx);
+  const hornActive = (rp.flags & 1) !== 0;
+  const boosting = (rp.flags & 2) !== 0;
+  const away = (rp.flags & 4) !== 0;
+
+  if (hornActive) {
+    const pulse = reducedMotion ? 0.6 : 0.35 + 0.65 * Math.abs(Math.sin(now / 110));
+    ctx.save();
+    ctx.strokeStyle = "#47f5ef";
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = pulse;
+    ctx.beginPath();
+    ctx.arc(rp.x, rp.z, 26 + (1 - pulse) * 14, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  if (rp.mode === 0) {
+    drawPerson(ctx, rp.x, rp.z, rp.yaw, color, "civ", 0);
+  } else {
+    const type = vehicleKindToCarType(rp.vehicleKind);
+    const stats = carStats(type);
+    const v: Vehicle = {
+      x: rp.x,
+      y: rp.z,
+      angle: rp.yaw,
+      type,
+      color,
+      ...stats,
+      vx: 0,
+      vy: 0,
+      speed: rp.speed,
+      taken: true,
+      cop: type === "cop",
+      traffic: false,
+      alive: true,
+      dir: 0,
+      pin: 0,
+      owned: false,
+      block: false,
+      panic: 0,
+      hot: false,
+      slip: 0,
+      wantedStarAt: -1,
+    };
+    const lift = rp.y > 0.5 ? Math.min(24, rp.y) : 0;
+    if (lift > 0) {
+      ctx.save();
+      ctx.translate(-lift, -lift);
+      drawCar(ctx, v, hornActive && type === "cop", now, boosting, { active: true, night, reducedMotion });
+      ctx.restore();
+    } else {
+      drawCar(ctx, v, hornActive && type === "cop", now, boosting, { active: true, night, reducedMotion });
+    }
+  }
+
+  ctx.save();
+  upright(ctx, rp.x, rp.z);
+  ctx.globalAlpha = away ? 0.55 : 0.94;
+  const tag = `${hornActive ? "♪ " : ""}★ ${rp.name}`;
+  ctx.font = "700 10px Barlow Condensed, sans-serif";
+  const tw = Math.max(46, ctx.measureText(tag).width + 14);
+  ctx.fillStyle = "rgba(8, 12, 18, 0.86)";
+  ctx.fillRect(-tw / 2, -36, tw, 15);
+  ctx.strokeStyle = hornActive ? "#ffda59" : "#47f5ef";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(-tw / 2, -36, tw, 15);
+  ctx.fillStyle = hornActive ? "#ffda59" : "#e8edf2";
+  ctx.textAlign = "center";
+  ctx.fillText(tag, 0, -25);
+  ctx.restore();
 }
 
 function drawGroundMarkers(ctx: CanvasRenderingContext2D, s: DrawState, now: number) {
@@ -1039,6 +1211,50 @@ function drawGroundMarkers(ctx: CanvasRenderingContext2D, s: DrawState, now: num
     }
   }
   drawWorldNav(ctx, s, now);
+  if (s.trialCheckpoints && s.trialCheckpoints.index < s.trialCheckpoints.points.length) {
+    const pts = s.trialCheckpoints.points;
+    const idx = s.trialCheckpoints.index;
+    const cur = pts[idx];
+    const nxt = pts[idx + 1];
+    if (nxt) {
+      ctx.save();
+      ctx.strokeStyle = "rgba(84, 238, 226, 0.45)";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 10]);
+      ctx.beginPath();
+      ctx.moveTo(cur.x, cur.y);
+      ctx.lineTo(nxt.x, nxt.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(84, 238, 226, 0.35)";
+      ctx.beginPath();
+      ctx.arc(nxt.x, nxt.y, 18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+  if (s.briefcase) {
+    const bx = s.briefcase.x;
+    const by = s.briefcase.y;
+    const p = 0.55 + 0.45 * Math.sin(now / 140);
+    ctx.save();
+    ctx.strokeStyle = "#ffda59";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(bx, by, 20 + p * 6, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#c9a227";
+    ctx.fillRect(bx - 8, by - 5, 16, 10);
+    ctx.strokeStyle = "#1a1408";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(bx - 8, by - 5, 16, 10);
+    upright(ctx, bx, by);
+    ctx.fillStyle = "#ffda59";
+    ctx.font = "700 10px Barlow Condensed, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillText("BRIEFCASE", 0, -18);
+    ctx.restore();
+  }
   for (const e of s.envelopes) {
     if (e.taken) continue;
     ctx.save();
@@ -1316,6 +1532,36 @@ export function drawMinimap(
     ctx.fillRect(toX(c.x) - 2, toY(c.y) - 2, 4, 4);
   }
 
+  if (s.courierVan && s.courierVan.vehicle.alive) {
+    const cv = s.courierVan.vehicle;
+    const dx = cv.x - px;
+    const dy = cv.y - py;
+    const d = Math.hypot(dx, dy) || 1;
+    const on = d <= range * 0.92;
+    const vx = on ? toX(cv.x) : cx + (dx / d) * rad * 0.86;
+    const vy = on ? toY(cv.y) : cy + (dy / d) * rad * 0.86;
+    ctx.fillStyle = "#ffda59";
+    ctx.fillRect(vx - 3, vy - 3, 6, 6);
+  }
+
+  if (s.remotePlayers) {
+    for (const rp of s.remotePlayers) {
+      const dx = rp.x - px;
+      const dy = rp.z - py;
+      const d = Math.hypot(dx, dy) || 1;
+      const on = d <= range * 0.92;
+      const rx = on ? toX(rp.x) : cx + (dx / d) * rad * 0.88;
+      const ry = on ? toY(rp.z) : cy + (dy / d) * rad * 0.88;
+      ctx.fillStyle = (rp.flags & 1) !== 0 ? "#ffda59" : "#47f5ef";
+      ctx.strokeStyle = "#07090c";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(rx, ry, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
   const pulse = 3.4 + Math.sin(now / 160) * 1.6;
   const pings = s.nav ? [s.nav, ...s.markers.filter((m) => Math.hypot(m.x - s.nav!.x, m.y - s.nav!.y) > 24)] : s.markers;
   pings.forEach((m, i) => {
@@ -1440,6 +1686,25 @@ export function drawMapOverlay(ctx: CanvasRenderingContext2D, s: DrawState, vs: 
   ctx.fillStyle = "#e23d3d";
   for (const c of s.cops) {
     if (c.alive) ctx.fillRect(mx + c.x * sx - 2, my + c.y * sy - 2, 4, 4);
+  }
+  if (s.courierVan && s.courierVan.vehicle.alive) {
+    const cv = s.courierVan.vehicle;
+    ctx.fillStyle = "#ffda59";
+    ctx.fillRect(mx + cv.x * sx - 4, my + cv.y * sy - 4, 8, 8);
+  }
+  if (s.remotePlayers) {
+    for (const rp of s.remotePlayers) {
+      const rx = mx + rp.x * sx;
+      const ry = my + rp.z * sy;
+      ctx.fillStyle = (rp.flags & 1) !== 0 ? "#ffda59" : "#47f5ef";
+      ctx.beginPath();
+      ctx.arc(rx, ry, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e8edf2";
+      ctx.font = "700 10px Barlow Condensed, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(`★ ${rp.name}`, rx, ry - 7);
+    }
   }
   ctx.fillStyle = "#e8c547";
   for (const v of s.parked) {

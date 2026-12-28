@@ -12,7 +12,18 @@ import {
   type IsoPickCandidate,
 } from "#iso";
 import { isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES, type CheatId } from "./cheats";
-import { canChargeDrift, computeNearMissBonus, DRIFT_READY, shouldAwardEscape, stepDriftCharge } from "./driving";
+import {
+  canChargeDrift,
+  computeCopMaxSpeed,
+  computeNearMissBonus,
+  computePaySprayOutcome,
+  computeStreetEscapePayout,
+  DRIFT_READY,
+  getHeatTierSpec,
+  releaseHeldKey,
+  shouldAwardEscape,
+  stepDriftCharge,
+} from "./driving";
 import type {
   CarType,
   Difficulty,
@@ -30,6 +41,9 @@ import {
   CATALOG,
   CAR_COLORS,
   CHOP_SHOP,
+  COURIER_INTERCEPT_PAY,
+  COURIER_MAX_ARMOR,
+  COURIER_SPAWNS,
   DOCK_RAMP,
   GARAGE_DROP,
   GUIDED_STORY_JOBS,
@@ -39,11 +53,21 @@ import {
   MACK_POS,
   MOTEL,
   PAY_SPRAY,
+  STUNT_CHAIN_BASE_PAY,
+  STUNT_CHAIN_TIME_LIMIT,
+  STUNT_RAMPS,
   WORLD,
+  buildStuntChainRoute,
+  buildTimeTrialRoute,
   carFeel,
   carStats,
-  districtAt, DISTRICTS, dispatchContract, dispatchStep,
+  createCourierNavState,
+  districtAt,
+  DISTRICTS,
+  dispatchContract,
+  dispatchStep,
   doorOf,
+  evaluateTimeTrialTier,
   garageDropPoint,
   garageSolids,
   inGarageDrop,
@@ -55,9 +79,23 @@ import {
   onRoad,
   onVertRoad,
   pierDropPoint,
+  scoreStuntChainStep,
   snapRoadX,
   snapRoadY,
+  stepCourierVan,
+  type CourierNavState,
+  type StuntRamp,
+  type TimeTrialRoute,
 } from "./world";
+import {
+  WorldMpClient,
+  WorldMpPresenceGate,
+  carColorToColorIdx,
+  carTypeToVehicleKind,
+  parseJoinRoomParam,
+  sanitizeHandle,
+  type WorldMpStatus,
+} from "./worldMp";
 import {
   cycleRadio,
   destroyAudio,
@@ -273,6 +311,68 @@ export function createGame(
   let edgeRadio = false;
   let edgeHorn = false;
 
+  const worldMp = new WorldMpClient("ridgecity");
+  const mpPresence = new WorldMpPresenceGate();
+  const remoteHornCd = new Map<number, number>();
+  let mpName = "Driver";
+  let mpStatus: WorldMpStatus = "offline";
+  let mpRoom = "";
+  let mpHumans = 1;
+  let hornBroadcastUntil = 0;
+  let nextRoadblockId = 1;
+
+  let stuntRoute: StuntRamp[] = [];
+  let trialIndex = 0;
+  let trialRoute: TimeTrialRoute | null = null;
+  let courierVan: Vehicle | null = null;
+  let courierNav: CourierNavState | null = null;
+  let courierArmor = COURIER_MAX_ARMOR;
+  let courierHitCd = 0;
+  let courierPinTime = 0;
+  let courierBriefcase: { x: number; y: number } | null = null;
+
+  worldMp.onStatus = (status, room, humans) => {
+    mpStatus = status;
+    mpRoom = room;
+    mpHumans = humans;
+    if (status !== "online") mpPresence.reset();
+    if (running) onHud(snapshot());
+  };
+  worldMp.onEmote = (ev) => {
+    if (!running || !gameStarted || busted || screen !== "play") return;
+    if (ev.slotId === worldMp.slotId) return;
+    if (ev.kind === "horn" || ev.kind === "siren") {
+      const last = remoteHornCd.get(ev.slotId) ?? -Infinity;
+      if (simTime - last < 1.5) return;
+      remoteHornCd.set(ev.slotId, simTime);
+      if (dist(player.x, player.y, ev.x, ev.z) < 1600) {
+        sfx("remote_horn");
+        emit(ev.x, ev.z, "#47f5ef", 5);
+      }
+    }
+  };
+
+  function broadcastState() {
+    const activePlay = gameStarted && !busted && screen === "play";
+    if (!activePlay) {
+      mpPresence.tick(worldMp, false);
+      return;
+    }
+    const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
+    const boostFlag = boostLeft > 0 ? 2 : 0;
+    mpPresence.tick(worldMp, true, {
+      x: player.x,
+      y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
+      z: player.y,
+      yaw: player.vehicle ? player.vehicle.angle : player.angle,
+      speed: player.vehicle ? player.vehicle.speed : 0,
+      mode: player.vehicle ? 1 : 0,
+      vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
+      colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : undefined,
+      flags: hornFlag | boostFlag,
+    });
+  }
+
   /** CSS-pixel screen size (HUD / minimap). */
   function screenSize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -475,7 +575,28 @@ export function createGame(
     return best;
   }
 
+  function removeRoadblockProps(roadblockId?: number) {
+    for (let i = props.length - 1; i >= 0; i--) {
+      if (!props[i].roadblock) continue;
+      if (roadblockId === undefined || props[i].roadblockId === roadblockId) {
+        props.splice(i, 1);
+      }
+    }
+  }
+
+  function pruneDeadCops() {
+    for (let i = cops.length - 1; i >= 0; i--) {
+      if (!cops[i].alive) {
+        if (cops[i].block && cops[i].roadblockId !== undefined) {
+          removeRoadblockProps(cops[i].roadblockId);
+        }
+        cops.splice(i, 1);
+      }
+    }
+  }
+
   function setWanted(n: number) {
+    const prevWanted = player.wanted;
     player.wanted = clamp(n, 0, 5);
     if (player.wanted > 0) peakWanted = Math.max(peakWanted, player.wanted);
     else {
@@ -483,6 +604,8 @@ export function createGame(
       peakWanted = 0;
       spotted = false;
       coolMeter = 0;
+      cops.length = 0;
+      removeRoadblockProps();
     }
     player.heatTimer = player.wanted ? 8 + player.wanted * 4 : 0;
     player.unseen = 0;
@@ -490,17 +613,24 @@ export function createGame(
       ensureCops();
       syncRoadblocks();
     }
+    if (player.wanted > prevWanted && player.wanted >= 2 && gameStarted && !busted) {
+      const tier = getHeatTierSpec(player.wanted, difficulty);
+      sfx("heat");
+      toast(`HEAT ${tier.tier} · ${tier.label}`);
+    }
     setSiren(player.wanted > 0 && gameStarted && !busted);
   }
 
   function coolStar(fromGarage = false) {
     if (fromGarage) peakWanted = 0;
+    const peak = peakWanted;
     const escaped = shouldAwardEscape(player.wanted, peakWanted, fromGarage);
     setWanted(player.wanted - 1);
     if (escaped) {
-      addCash(75, "+$75", "job");
-      player.respect += 1;
-      toast("ESCAPED · +$75");
+      const pay = computeStreetEscapePayout(peak);
+      addCash(pay, "+$" + pay, "job");
+      player.respect += peak >= 3 ? 2 : 1;
+      toast(`ESCAPED · +$${pay}`);
     } else toast(player.wanted === 0 ? "HEAT LOST" : "COOLING  ·  " + player.wanted);
   }
 
@@ -524,12 +654,27 @@ export function createGame(
       jump: "Clear the dock ramp in a SPORT",
       haul: "Haul a VAN to the garage",
       fare: "Pick up the fare. Drop them at the pier",
+      stunt_chain:
+        !radioOffer && stuntRoute[jobProg]
+          ? `Hit ${stuntRoute[jobProg].name} (${stuntRoute[jobProg].district})`
+          : "Hit 3 district ramps in sequence",
+      time_trial:
+        !radioOffer && trialRoute
+          ? `${trialRoute.name} · ${radioClock >= trialRoute.goldRemaining ? "GOLD" : "SILVER"} pace`
+          : "Checkpoint dash across districts (Gold/Silver pay)",
+      courier_intercept:
+        !radioOffer && courierBriefcase
+          ? "Grab the dropped briefcase!"
+          : "Bump/box the armored van to drop the briefcase",
     };
     return map[kind];
   }
 
   function radioPrice(kind: RadioKind) {
     if (kind === "dispatch") return contract.pay;
+    if (kind === "stunt_chain") return STUNT_CHAIN_BASE_PAY;
+    if (kind === "time_trial") return trialRoute?.silverPay ?? 300;
+    if (kind === "courier_intercept") return COURIER_INTERCEPT_PAY;
     if (kind === "jump") return 260;
     if (kind === "haul") return 320;
     if (kind === "fare") return 240;
@@ -541,7 +686,7 @@ export function createGame(
     if (!onClock) return "City's open. See Mack for a job, or wait on the radio.";
     const extra = jobNeed > 1 ? `  (${jobProg}/${jobNeed})` : "";
     if (currentJob === "radio" && radioKind) {
-      return radioCopy(radioKind) + (radioClock > 0 ? `  ${Math.ceil(radioClock)}s` : extra);
+      return radioCopy(radioKind) + (radioClock > 0 ? `  ${Math.ceil(radioClock)}s` : "") + extra;
     }
     const j = JOBS[currentJob];
     return (j ? j.short : JOBS.done.short) + extra;
@@ -551,9 +696,29 @@ export function createGame(
     if (radioOffer === "dispatch" || (onClock && currentJob === "radio" && radioKind === "dispatch")) {
       return "Mayhem City Dispatch · " + contract.kind;
     }
+    if (radioOffer === "stunt_chain" || (onClock && currentJob === "radio" && radioKind === "stunt_chain")) {
+      return "Mayhem City Dispatch · Stunt Chain";
+    }
+    if (radioOffer === "time_trial" || (onClock && currentJob === "radio" && radioKind === "time_trial")) {
+      return "Mayhem City Dispatch · Time Trial";
+    }
+    if (radioOffer === "courier_intercept" || (onClock && currentJob === "radio" && radioKind === "courier_intercept")) {
+      return "Mayhem City Dispatch · Intercept";
+    }
     if (radioOffer) return "RADIO";
     if (!onClock) return "FREE";
     return "JOB";
+  }
+
+  function clearRadioExtras() {
+    stuntRoute = [];
+    trialRoute = null;
+    courierVan = null;
+    courierNav = null;
+    courierArmor = COURIER_MAX_ARMOR;
+    courierHitCd = 0;
+    courierPinTime = 0;
+    courierBriefcase = null;
   }
 
   function mackNextLine() {
@@ -571,6 +736,7 @@ export function createGame(
     radioOfferIn = 12 + Math.random() * 10;
     markers.length = 0;
     fareRiding = false;
+    clearRadioExtras();
     if (heldStory) {
       currentJob = heldStory;
       heldStory = null;
@@ -682,6 +848,17 @@ export function createGame(
       ][Math.floor(Math.random() * 4)];
       markers.push({ x: spot.x, y: spot.y, kind: "poi" });
       placeFare(spot.x, spot.y);
+    } else if (kind === "stunt_chain") {
+      const preview = buildStuntChainRoute(player.x, player.y);
+      const r0 = preview[0];
+      markers.push({ x: r0.x + r0.w / 2, y: r0.y + r0.h / 2, kind: "drop" });
+    } else if (kind === "time_trial") {
+      const preview = buildTimeTrialRoute(trialIndex);
+      const cp0 = preview.checkpoints[0];
+      markers.push({ x: cp0.x, y: cp0.y, kind: "drop" });
+    } else if (kind === "courier_intercept") {
+      const spawn = COURIER_SPAWNS[Math.floor(Math.random() * COURIER_SPAWNS.length)];
+      markers.push({ x: spawn.x, y: spawn.y, kind: "car" });
     } else {
       const dest = [pierDropPoint(), { x: 870, y: 580 }, { x: 3510, y: 620 }, { x: 490, y: 2760 }, { x: 2400, y: 1780 }][
         Math.floor(Math.random() * 5)
@@ -691,8 +868,20 @@ export function createGame(
   }
 
   function beginRadioOffer(dispatch = false) {
-    const kinds: RadioKind[] = ["boost", "shop", "courier", "evade", "sprint", "jump", "haul", "fare"];
-    radioOffer = dispatch || Math.random() < 0.4 ? "dispatch" : kinds[Math.floor(Math.random() * kinds.length)];
+    const kinds: RadioKind[] = [
+      "boost",
+      "shop",
+      "courier",
+      "evade",
+      "sprint",
+      "jump",
+      "haul",
+      "fare",
+      "stunt_chain",
+      "time_trial",
+      "courier_intercept",
+    ];
+    radioOffer = dispatch || Math.random() < 0.35 ? "dispatch" : kinds[Math.floor(Math.random() * kinds.length)];
     if (radioOffer !== "fare") clearFarePed();
     radioPay = radioPrice(radioOffer);
     fillRadioMarkers(radioOffer);
@@ -703,6 +892,7 @@ export function createGame(
   function acceptRadio() {
     if (!radioOffer) return;
     if (currentJob !== "radio" && JOB_ORDER.includes(currentJob)) heldStory = currentJob;
+    clearRadioExtras();
     radioKind = radioOffer;
     radioOffer = null;
     currentJob = "radio";
@@ -710,6 +900,52 @@ export function createGame(
     jobProg = 0;
     jobNeed = 1;
     radioClock = radioKind === "sprint" ? 55 : 0;
+    if (radioKind === "stunt_chain") {
+      stuntRoute = buildStuntChainRoute(player.x, player.y);
+      jobNeed = stuntRoute.length;
+      radioClock = STUNT_CHAIN_TIME_LIMIT;
+      radioPay = STUNT_CHAIN_BASE_PAY;
+      markers.length = 0;
+      const r0 = stuntRoute[0];
+      markers.push({ x: r0.x + r0.w / 2, y: r0.y + r0.h / 2, kind: "drop" });
+    } else if (radioKind === "time_trial") {
+      trialRoute = buildTimeTrialRoute(trialIndex++);
+      jobNeed = trialRoute.checkpoints.length;
+      radioClock = trialRoute.timeLimit;
+      radioPay = trialRoute.silverPay;
+      markers.length = 0;
+      const cp0 = trialRoute.checkpoints[0];
+      markers.push({ x: cp0.x, y: cp0.y, kind: "drop" });
+    } else if (radioKind === "courier_intercept") {
+      let bestSpawn = COURIER_SPAWNS[0];
+      let bestScore = -1;
+      for (const sp of COURIER_SPAWNS) {
+        const d = dist(player.x, player.y, sp.x, sp.y);
+        if (d > 260 && d < 1800 && d > bestScore) {
+          bestScore = d;
+          bestSpawn = sp;
+        }
+      }
+      courierVan = makeCar(bestSpawn.x, bestSpawn.y, "van", bestSpawn.angle, {
+        color: "#28333f",
+        max: 175,
+        acc: 195,
+        turn: 2.2,
+        traffic: true,
+        courier: true,
+        speed: 135,
+        dir: bestSpawn.dir,
+      });
+      courierNav = createCourierNavState(courierVan);
+      courierArmor = COURIER_MAX_ARMOR;
+      courierHitCd = 0;
+      courierPinTime = 0;
+      courierBriefcase = null;
+      radioClock = 85;
+      radioPay = COURIER_INTERCEPT_PAY;
+      markers.length = 0;
+      markers.push({ x: courierVan.x, y: courierVan.y, kind: "car" });
+    }
     if (radioKind === "jump" && player.vehicle?.type === "sport") {
       jobProg = 1;
       markers.length = 0;
@@ -844,7 +1080,7 @@ export function createGame(
     }
   }
 
-  function advanceJob() {
+  function advanceJob(customToast?: string) {
     const j = JOBS[currentJob];
     if (currentJob === "radio") {
       if (radioKind === "dispatch") {
@@ -852,7 +1088,7 @@ export function createGame(
         contract = dispatchContract(++dispatchIndex);
       }
       addCash(radioPay);
-      toast("JOB DONE  ·  +$" + radioPay);
+      toast(customToast ?? "JOB DONE  ·  +$" + radioPay);
       player.respect += 1;
       persist();
       const chain = radioKind === "dispatch";
@@ -953,13 +1189,20 @@ export function createGame(
       toast("DRIVE IN");
       return;
     }
-    if (player.cash < 150) {
+    const oldWanted = player.wanted;
+    const outcome = computePaySprayOutcome(oldWanted, player.cash);
+    if (!outcome.ok) {
       toast("NEED $150");
       return;
     }
-    addCash(-150);
+    addCash(-outcome.cost);
+    if (outcome.reward > 0) {
+      addCash(outcome.reward, `+$${outcome.reward}`, "cash");
+      player.respect += outcome.respectGain;
+    }
     setWanted(0);
     cops.length = 0;
+    removeRoadblockProps();
     driftCharge = 0;
     boostLeft = 0;
     passes = new WeakMap();
@@ -967,7 +1210,7 @@ export function createGame(
     player.vehicle.slip = 0;
     player.vehicle.color = CAR_COLORS[Math.floor(Math.random() * CAR_COLORS.length)];
     sprayLock = 2.4;
-    toast("RESPRAY  ·  HEAT LOST");
+    toast(outcome.reward > 0 ? `HEAT ${oldWanted} SHAKEN · +$${outcome.net} NET` : "RESPRAY  ·  HEAT LOST");
     sfx("spray");
     persist();
   }
@@ -1264,35 +1507,68 @@ export function createGame(
     return { x: gx, y: gy };
   }
 
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    if (
+      target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.tagName === "SELECT" ||
+      target.isContentEditable
+    ) {
+      return true;
+    }
+    return Boolean(target.closest?.("[contenteditable='true']"));
+  }
+
   function ensureCops() {
+    pruneDeadCops();
+    const spec = getHeatTierSpec(player.wanted, difficulty);
+    const active = cops.filter((c) => c.alive && !c.block);
+    if (active.length > spec.copsNeeded) {
+      const sorted = active
+        .slice()
+        .sort((a, b) => dist(b.x, b.y, player.x, player.y) - dist(a.x, a.y, player.x, player.y));
+      for (let i = 0; i < active.length - spec.copsNeeded; i++) {
+        sorted[i].alive = false;
+      }
+      pruneDeadCops();
+    }
+    const remaining = cops.filter((c) => c.alive && !c.block);
     const easy = difficulty === "beginner";
-    const cap = easy ? (player.wanted >= 5 ? 4 : 3) : player.wanted >= 5 ? 7 : 5;
-    const need =
-      player.wanted <= 0
-        ? 0
-        : player.wanted === 1
-          ? 1
-          : player.wanted === 2
-            ? 2
-            : player.wanted === 3
-              ? easy
-                ? 3
-                : 4
-              : player.wanted === 4
-                ? easy
-                  ? 3
-                  : 5
-                : cap;
-    while (cops.filter((c) => c.alive && !c.block).length < need) spawnCop();
+    const baseAcc = easy ? 160 : 240;
+    const baseTurn = easy ? 1.9 : 2.35;
+    remaining.forEach((c, i) => {
+      const isInt = i < spec.interceptors;
+      c.interceptor = isInt;
+      c.color = isInt ? "#1e2736" : "#d8dde2";
+      c.max = computeCopMaxSpeed(player.wanted, difficulty, isInt);
+      c.acc = baseAcc + spec.accBonus + (isInt ? 20 : 0);
+      c.turn = baseTurn + spec.turnBonus;
+    });
+    while (cops.filter((c) => c.alive && !c.block).length < spec.copsNeeded) spawnCop();
   }
 
   function syncRoadblocks() {
-    if (player.wanted < 5) {
+    pruneDeadCops();
+    const spec = getHeatTierSpec(player.wanted, difficulty);
+    if (spec.roadblocks <= 0) {
       for (const c of cops) if (c.block) c.alive = false;
+      pruneDeadCops();
+      removeRoadblockProps();
       return;
     }
-    const want = difficulty === "beginner" ? 2 : 3;
+    const want = spec.roadblocks;
     const have = cops.filter((c) => c.block && c.alive);
+    if (have.length > want) {
+      const excess = have
+        .slice()
+        .sort((a, b) => dist(b.x, b.y, player.x, player.y) - dist(a.x, a.y, player.x, player.y));
+      for (let i = 0; i < have.length - want; i++) {
+        excess[i].alive = false;
+      }
+      pruneDeadCops();
+      return;
+    }
     if (have.length >= want) return;
     const gx = snapRoadX(player.x);
     const gy = snapRoadY(player.y);
@@ -1304,10 +1580,15 @@ export function createGame(
     ];
     for (const s of spots) {
       if (cops.filter((c) => c.block && c.alive).length >= want) break;
-      if (dist(s.x, s.y, player.x, player.y) < 120) continue;
-      const v = makeCar(clamp(s.x, 80, WORLD.w - 80), clamp(s.y, 80, WORLD.h - 80), "cop", s.angle, {
+      const sx = clamp(s.x, 80, WORLD.w - 80);
+      const sy = clamp(s.y, 80, WORLD.h - 80);
+      if (dist(sx, sy, player.x, player.y) < 140) continue;
+      if (cops.some((c) => c.block && c.alive && dist(c.x, c.y, sx, sy) < 80)) continue;
+      const rbId = nextRoadblockId++;
+      const v = makeCar(sx, sy, "cop", s.angle, {
         cop: true,
         block: true,
+        roadblockId: rbId,
         color: "#cfd5dc",
         max: 0,
         acc: 0,
@@ -1316,13 +1597,24 @@ export function createGame(
         speed: 0,
       });
       cops.push(v);
+      const perpX = Math.abs(Math.cos(s.angle)) < 0.5 ? 28 : 0;
+      const perpY = perpX === 0 ? 28 : 0;
+      props.push(
+        { x: sx - perpX, y: sy - perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true, roadblockId: rbId },
+        { x: sx + perpX, y: sy + perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true, roadblockId: rbId },
+        { x: sx - perpX * 1.5, y: sy - perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true, roadblockId: rbId },
+        { x: sx + perpX * 1.5, y: sy + perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true, roadblockId: rbId },
+      );
     }
   }
 
   function spawnCop() {
+    const spec = getHeatTierSpec(player.wanted, difficulty);
+    const liveInterceptors = cops.filter((c) => c.alive && !c.block && c.interceptor).length;
+    const isInterceptor = liveInterceptors < spec.interceptors;
     const heading = player.vehicle?.angle ?? player.angle;
     let ang = heading + Math.PI + (Math.random() - 0.5) * 0.7;
-    if (player.wanted >= 3 && Math.random() < 0.45) {
+    if (spec.flankChance > 0 && Math.random() < spec.flankChance) {
       ang = heading + (Math.random() < 0.5 ? 1 : -1) * (Math.PI / 2 + (Math.random() - 0.5) * 0.25);
     }
     const back = 340 + Math.random() * 160;
@@ -1338,12 +1630,13 @@ export function createGame(
     const easy = difficulty === "beginner";
     const v = makeCar(x, y, "cop", Math.atan2(player.y - y, player.x - x), {
       cop: true,
-      color: "#d8dde2",
-      max: (easy ? 128 : 186) + player.wanted * (easy ? 10 : 18) + (player.wanted >= 3 ? 28 : 0),
-      acc: (easy ? 160 : 240) + (player.wanted >= 3 ? 40 : 0),
-      turn: easy ? 1.9 : 2.35,
+      interceptor: isInterceptor,
+      color: isInterceptor ? "#1e2736" : "#d8dde2",
+      max: computeCopMaxSpeed(player.wanted, difficulty, isInterceptor),
+      acc: (easy ? 160 : 240) + spec.accBonus + (isInterceptor ? 20 : 0),
+      turn: (easy ? 1.9 : 2.35) + spec.turnBonus,
       alive: true,
-      speed: 90,
+      speed: isInterceptor ? 115 : 90,
     });
     cops.push(v);
   }
@@ -1476,6 +1769,11 @@ export function createGame(
 
   function soundHorn() {
     scarePeds(player.x, player.y, 220, 2.2);
+    hornBroadcastUntil = simTime + 0.8;
+    if (worldMp.status === "online") {
+      worldMp.sendEmote("horn", player.x, player.y);
+      emit(player.x, player.y, "#47f5ef", 5);
+    }
     if (!sillyMode) return sfx("horn");
     sfx("confetti");
     for (const color of ["#ff6199", "#56faff", "#ffe052", "#aeff60", "#ad80ff", "#ff944c"])
@@ -1513,7 +1811,23 @@ export function createGame(
 
   function physics(dt: number) {
     if (!gameStarted || screen === "start") {
-      prevHeld = new Set(held);
+      if (worldMp.status === "online") {
+      const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
+      const boostFlag = boostLeft > 0 ? 2 : 0;
+      worldMp.sendState({
+        x: player.x,
+        y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
+        z: player.y,
+        yaw: player.vehicle ? player.vehicle.angle : player.angle,
+        speed: player.vehicle ? player.vehicle.speed : 0,
+        mode: player.vehicle ? 1 : 0,
+        vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
+        colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : 0,
+        flags: hornFlag | boostFlag,
+      });
+    }
+
+    prevHeld = new Set(held);
       return;
     }
 
@@ -1539,6 +1853,7 @@ export function createGame(
       cheatBuf.length = 0;
       driftCharge = 0;
       if (screen === "garage") boostLeft = 0;
+      mpPresence.markAway(worldMp);
     }
     if (edgeHorn && screen === "play") soundHorn();
     edgeJack = edgeAct = edgeMap = edgePause = edgeRadio = edgeHorn = false;
@@ -1555,11 +1870,13 @@ export function createGame(
     else toastMsg = "";
 
     if (busted || screen === "pause" || screen === "garage" || screen === "map" || screen === "settings") {
+      mpPresence.markAway(worldMp);
       prevHeld = new Set(held);
       return;
     }
     if (sprayLock > 0) {
       sprayLock -= dt;
+      broadcastState();
       prevHeld = new Set(held);
       return;
     }
@@ -1590,6 +1907,7 @@ export function createGame(
     }
 
     if (screen !== "play") {
+      mpPresence.markAway(worldMp);
       prevHeld = new Set(held);
       return;
     }
@@ -1719,27 +2037,56 @@ export function createGame(
       player.x += Math.cos(head) * v.speed * dt;
       player.y += Math.sin(head) * v.speed * dt;
       if (air <= 0 && spin <= 0 && rampCd <= 0) {
-        const onRamp =
-          player.x > DOCK_RAMP.x &&
-          player.x < DOCK_RAMP.x + DOCK_RAMP.w &&
-          player.y > DOCK_RAMP.y &&
-          player.y < DOCK_RAMP.y + DOCK_RAMP.h;
-        if (onRamp) {
+        const hitRamp = STUNT_RAMPS.find(
+          (r) => player.x > r.x && player.x < r.x + r.w && player.y > r.y && player.y < r.y + r.h,
+        );
+        if (hitRamp) {
           rampCd = 1.5;
-          const straight = Math.cos(v.angle) > 0.62 && v.speed > 200;
-          if (straight) {
-            air = 0.5;
-            v.speed = Math.min(maxSpeed * 1.05, v.speed * 1.08);
-            addCash(40);
-            toast("CLEARED  ·  +$40");
-            bang(0.18);
-            sfx("cash");
-            if (onClock && currentJob === "radio" && radioKind === "jump" && v.type === "sport" && jobProg >= 1) advanceJob();
-          } else if (Math.abs(v.speed) > 70) {
-            spin = 0.6;
-            v.speed *= 0.4;
-            toast("SPIN OUT");
-            bang(0.26);
+          const activeChain = onClock && currentJob === "radio" && radioKind === "stunt_chain";
+          const targetRamp = activeChain ? stuntRoute[jobProg] : null;
+          if (activeChain && targetRamp && hitRamp.id === targetRamp.id) {
+            const stunt = scoreStuntChainStep(jobProg, v.speed, Math.cos(v.angle));
+            if (stunt.cleared) {
+              air = 0.5;
+              v.speed = Math.min(maxSpeed * 1.08, v.speed * 1.08);
+              addCash(stunt.comboBonus, `+$${stunt.comboBonus} STUNT`, "stunt");
+              emit(player.x, player.y, "#ffda59", 10);
+              bang(0.2);
+              jobProg++;
+              if (jobProg >= stuntRoute.length) {
+                advanceJob();
+              } else {
+                const nxt = stuntRoute[jobProg];
+                markers.length = 0;
+                markers.push({ x: nxt.x + nxt.w / 2, y: nxt.y + nxt.h / 2, kind: "drop" });
+                toast(`RAMP ${jobProg}/${stuntRoute.length} · ${nxt.name.toUpperCase()}`);
+              }
+            } else if (Math.abs(v.speed) > 70) {
+              spin = 0.6;
+              v.speed *= 0.4;
+              toast("TOO SLOW · HIT EAST FAST");
+              bang(0.24);
+            }
+          } else {
+            const straight = Math.cos(v.angle) > 0.62 && v.speed > 200;
+            if (straight) {
+              air = 0.5;
+              v.speed = Math.min(maxSpeed * 1.05, v.speed * 1.08);
+              addCash(40);
+              toast("CLEARED  ·  +$40");
+              bang(0.18);
+              sfx("stunt");
+              if (
+                onClock &&
+                currentJob === "radio" &&
+                radioKind === "jump" &&
+                hitRamp.id === "dock" &&
+                v.type === "sport" &&
+                jobProg >= 1
+              ) {
+                advanceJob();
+              }
+            }
           }
         }
       }
@@ -2181,6 +2528,88 @@ export function createGame(
         clockOff();
       } else if (markers[0] && dist(player.x, player.y, markers[0].x, markers[0].y) < 50) advanceJob();
     }
+    if (onClock && currentJob === "radio" && radioKind === "stunt_chain") {
+      radioClock -= dt;
+      if (radioClock <= 0) {
+        toast("STUNT CHAIN · TIME UP");
+        clockOff();
+      }
+    }
+    if (onClock && currentJob === "radio" && radioKind === "time_trial" && trialRoute) {
+      radioClock -= dt;
+      if (radioClock <= 0) {
+        toast("TIME TRIAL · TIME UP");
+        clockOff();
+      } else {
+        const cp = trialRoute.checkpoints[jobProg];
+        if (cp && player.vehicle && dist(player.x, player.y, cp.x, cp.y) < 64) {
+          sfx("checkpoint");
+          emit(cp.x, cp.y, "#54eee2", 12);
+          jobProg++;
+          if (jobProg >= trialRoute.checkpoints.length) {
+            const tierRes = evaluateTimeTrialTier(radioClock, trialRoute.goldRemaining);
+            radioPay = tierRes.tier === "GOLD" ? trialRoute.goldPay : trialRoute.silverPay;
+            advanceJob(`${tierRes.tier} FINISH · +$${radioPay}`);
+          } else {
+            const nextCp = trialRoute.checkpoints[jobProg];
+            markers.length = 0;
+            markers.push({ x: nextCp.x, y: nextCp.y, kind: "drop" });
+            const pace = radioClock >= trialRoute.goldRemaining ? "GOLD PACE" : "SILVER PACE";
+            toast(`GATE ${jobProg}/${trialRoute.checkpoints.length} · ${pace}`);
+          }
+        }
+      }
+    }
+    if (onClock && currentJob === "radio" && radioKind === "courier_intercept") {
+      radioClock -= dt;
+      if (radioClock <= 0) {
+        toast("COURIER ESCAPED");
+        clockOff();
+      } else if (courierVan && courierVan.alive && courierArmor > 0) {
+        courierHitCd = Math.max(0, courierHitCd - dt);
+        if (!courierNav) courierNav = createCourierNavState(courierVan);
+        const isPinned = courierPinTime > 0 || (!!player.vehicle && dist(player.x, player.y, courierVan.x, courierVan.y) < 52);
+        stepCourierVan(courierVan, courierNav, dt, resolveSolid, Math.random, isPinned);
+        markers[0] = { x: courierVan.x, y: courierVan.y, kind: "car" };
+
+        const dVan = dist(player.x, player.y, courierVan.x, courierVan.y);
+        const pSpd = player.vehicle ? Math.abs(player.vehicle.speed) : 0;
+        if (player.vehicle && dVan < 44) {
+          const ramHit = dVan < 38 && pSpd > 85 && courierHitCd <= 0;
+          if (!ramHit) courierPinTime += dt;
+          if (ramHit || (courierPinTime >= 0.9 && courierHitCd <= 0)) {
+            courierHitCd = 0.75;
+            courierPinTime = 0;
+            courierArmor--;
+            courierVan.speed *= 0.35;
+            player.vehicle.speed *= 0.76;
+            bang(0.24);
+            sfx("hit");
+            emit(courierVan.x, courierVan.y, "#ffda59", 10);
+            bumpWanted(Math.max(player.wanted, 1));
+            if (courierArmor <= 0) {
+              courierVan.speed = 0;
+              courierBriefcase = {
+                x: clamp(courierVan.x + 28, 36, WORLD.w - 36),
+                y: clamp(courierVan.y + 12, 36, WORLD.h - 190),
+              };
+              markers.length = 0;
+              markers.push({ x: courierBriefcase.x, y: courierBriefcase.y, kind: "drop" });
+              bumpWanted(Math.max(player.wanted, 2));
+              sfx("alarm");
+              toast("BRIEFCASE DROPPED · GRAB IT!");
+            } else {
+              toast(`ARMOR ${courierArmor}/${COURIER_MAX_ARMOR}`);
+            }
+          }
+        } else {
+          courierPinTime = 0;
+        }
+      } else if (courierBriefcase && dist(player.x, player.y, courierBriefcase.x, courierBriefcase.y) < 46) {
+        addCash(40, "+$40 BAG", "cash");
+        advanceJob();
+      }
+    }
 
     if (!onClock && !radioOffer && screen === "play") {
       radioOfferIn -= dt;
@@ -2271,6 +2700,8 @@ export function createGame(
       hint = "FOLLOW THE ARROW  ·  walk to MACK at the garage";
     else hint = "";
 
+    broadcastState();
+
     prevHeld = new Set(held);
   }
 
@@ -2323,6 +2754,19 @@ export function createGame(
       jobLabel: jobLabel(),
       onClock,
       mackNext: mackNextLine(),
+      mpStatus,
+      mpRoom,
+      mpLastRoom: worldMp.lastRequestedRoom,
+      mpHumans,
+      heatTier: player.wanted,
+      heatLabel: getHeatTierSpec(player.wanted, difficulty).label,
+      missionTimer: onClock && currentJob === "radio" && radioClock > 0 ? Math.ceil(radioClock) : null,
+      missionTier:
+        onClock && currentJob === "radio" && radioKind === "time_trial" && trialRoute
+          ? radioClock >= trialRoute.goldRemaining
+            ? "GOLD"
+            : "SILVER"
+          : "",
     };
   }
 
@@ -2339,6 +2783,7 @@ export function createGame(
     ctx.translate(vs.w / 2, vs.h / 2);
     ctx.transform(...ISO, 0, 0);
     ctx.translate(-camera.x + camera.shakeX, -camera.y + camera.shakeY);
+    const heatSpec = getHeatTierSpec(player.wanted, difficulty);
     const state: DrawState = {
       buildings,
       parks,
@@ -2369,6 +2814,22 @@ export function createGame(
           : null,
       hoverTile,
       tapPing: tapPing ? { x: tapPing.x, y: tapPing.y, size: tapPing.size, alpha: clamp(tapPing.ttl / 1.5, 0, 1) } : null,
+      remotePlayers: worldMp.status === "online" ? worldMp.sampleRemotes(now) : [],
+      courierVan:
+        onClock && currentJob === "radio" && radioKind === "courier_intercept" && courierVan
+          ? { vehicle: courierVan, armor: courierArmor, maxArmor: COURIER_MAX_ARMOR }
+          : null,
+      briefcase:
+        onClock && currentJob === "radio" && radioKind === "courier_intercept" ? courierBriefcase : null,
+      trialCheckpoints:
+        onClock && currentJob === "radio" && radioKind === "time_trial" && trialRoute
+          ? { points: trialRoute.checkpoints, index: jobProg }
+          : null,
+      activeRampId:
+        onClock && currentJob === "radio" && radioKind === "stunt_chain" && stuntRoute[jobProg]
+          ? stuntRoute[jobProg].id
+          : null,
+      sirenRate: heatSpec.sirenRateHz || 1,
     };
     drawWorld(ctx, state, assets, now);
     ctx.restore();
@@ -2401,7 +2862,7 @@ export function createGame(
     }
     if (gameStarted && screen === "play") {
       tickMusic(dt);
-      tickSiren(t);
+      tickSiren(t, getHeatTierSpec(player.wanted, difficulty).sirenRateHz || 1);
       updateEngine(player.vehicle?.speed ?? 0, player.vehicle?.max ?? 1, !!player.vehicle);
     }
     drawFrame(t);
@@ -2437,6 +2898,10 @@ export function createGame(
       armStory("meet");
     }
     snapCamera();
+    const autoJoin = typeof window !== "undefined" ? parseJoinRoomParam(window.location.search) : null;
+    if (autoJoin && worldMp.status === "offline") {
+      worldMp.connect(autoJoin, mpName);
+    }
     toast(saved ? "BACK IN THE CITY" : mode === "beginner" ? "BEGINNER" : "EXPERIENCED");
     canvas.focus({ preventScroll: true });
     onHud(snapshot());
@@ -2557,8 +3022,7 @@ export function createGame(
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+    if (isEditableTarget(e.target)) return;
     const code = e.code || "";
     const arrow =
       code === "ArrowUp" ||
@@ -2592,11 +3056,7 @@ export function createGame(
     if (code === "Space" || code === "NumpadEnter") edgeAct = true;
   }
   function onKeyUp(e: KeyboardEvent) {
-    held.delete(e.code);
-    if (e.key === "ArrowUp") held.delete("ArrowUp");
-    if (e.key === "ArrowDown") held.delete("ArrowDown");
-    if (e.key === "ArrowLeft") held.delete("ArrowLeft");
-    if (e.key === "ArrowRight") held.delete("ArrowRight");
+    releaseHeldKey(held, e.code, e.key);
   }
   function onBlur() {
     cheatBuf.length = 0;
@@ -2687,8 +3147,10 @@ export function createGame(
   };
 
   const onVisibilityChange = () => {
-    if (document.hidden && gameStarted) persist();
-    else if (!document.hidden && !settings.muted) resumeAudio();
+    if (document.hidden && gameStarted) {
+      persist();
+      mpPresence.markAway(worldMp);
+    } else if (!document.hidden && !settings.muted) resumeAudio();
     if (document.hidden) {
       held.clear();
       virtualHeld.clear();
@@ -2807,13 +3269,19 @@ export function createGame(
     respawn,
     pause: () => {
       if (screen === "pause" || screen === "settings") screen = gameStarted ? "play" : "start";
-      else if (screen === "play") screen = "pause";
+      else if (screen === "play") {
+        screen = "pause";
+        mpPresence.markAway(worldMp);
+      }
       onHud(snapshot());
     },
     openSettings: () => {
       if (screen === "settings" || screen === "pause") screen = gameStarted ? "play" : "start";
       else if (screen === "start") screen = "settings";
-      else if (screen === "play") screen = "pause";
+      else if (screen === "play") {
+        screen = "pause";
+        mpPresence.markAway(worldMp);
+      }
       onHud(snapshot());
     },
     closeOverlay: () => {
@@ -2846,6 +3314,26 @@ export function createGame(
     },
     horn: () => {
       edgeHorn = true;
+    },
+    mpConnect: (roomCode = "PUBLIC", name = mpName) => {
+      mpName = sanitizeHandle(name, "Driver");
+      mpPresence.reset();
+      worldMp.connect(roomCode, mpName);
+      onHud(snapshot());
+    },
+    mpReconnect: () => {
+      mpPresence.reset();
+      worldMp.reconnect();
+      onHud(snapshot());
+    },
+    mpDisconnect: () => {
+      mpPresence.reset();
+      worldMp.disconnect();
+      onHud(snapshot());
+    },
+    mpNotifyCopy: (code: string) => {
+      toast(`INVITE COPIED · ${code}`);
+      onHud(snapshot());
     },
     setShake: (v: boolean) => {
       settings.shake = v;
@@ -2890,6 +3378,7 @@ export function createGame(
       canvas.removeEventListener("wheel", onCanvasWheel);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       uninstallAudioUnlock();
+      worldMp.disconnect();
       destroyAudio();
       if (import.meta.env.DEV) {
         delete window.__controlsTest;
