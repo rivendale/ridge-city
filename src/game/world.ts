@@ -210,6 +210,118 @@ export const COURIER_SPAWNS: readonly { x: number; y: number; angle: number; dir
   { x: 3648, y: 2048, angle: -Math.PI / 2, dir: -1 },
 ];
 
+export interface CourierNavState {
+  axis: "x" | "y";
+  turnCd: number;
+  stuckT: number;
+  anchorX: number;
+  anchorY: number;
+}
+
+export function createCourierNavState(van: { x: number; y: number; angle: number }): CourierNavState {
+  return {
+    axis: Math.abs(Math.cos(van.angle)) >= Math.abs(Math.sin(van.angle)) ? "x" : "y",
+    turnCd: 0.6,
+    stuckT: 0,
+    anchorX: van.x,
+    anchorY: van.y,
+  };
+}
+
+/**
+ * Step the Armored Courier Van along the road grid:
+ * - Turns onto both horizontal and vertical roads at intersections
+ * - Reverses before reaching world/water bounds [160, WORLD.w - 160] x [160, WORLD.h - 320]
+ * - Recovers deterministically if blocked/stuck
+ */
+export function stepCourierVan(
+  van: Vehicle,
+  nav: CourierNavState,
+  dt: number,
+  resolveSolidFn: (ent: { x: number; y: number; speed?: number; angle?: number }, rad: number) => unknown,
+  rand: () => number = Math.random,
+) {
+  const minX = 160;
+  const maxX = WORLD.w - 160;
+  const minY = 160;
+  const maxY = WORLD.h - 320;
+
+  nav.turnCd = Math.max(0, nav.turnCd - dt);
+
+  if (nav.axis === "x") {
+    if (van.x <= minX + 20) van.dir = 1;
+    else if (van.x >= maxX - 20) van.dir = -1;
+  } else {
+    if (van.y <= minY + 20) van.dir = 1;
+    else if (van.y >= maxY - 20) van.dir = -1;
+  }
+
+  const atIntersection = onVertRoad(van.x) && onHorzRoad(van.y);
+  if (atIntersection && nav.turnCd <= 0 && rand() < 0.48) {
+    nav.axis = nav.axis === "x" ? "y" : "x";
+    if (nav.axis === "x") {
+      if (van.x <= minX + 180) van.dir = 1;
+      else if (van.x >= maxX - 180) van.dir = -1;
+      else van.dir = rand() < 0.5 ? 1 : -1;
+    } else {
+      if (van.y <= minY + 180) van.dir = 1;
+      else if (van.y >= maxY - 180) van.dir = -1;
+      else van.dir = rand() < 0.5 ? 1 : -1;
+    }
+    nav.turnCd = 1.6;
+  }
+
+  const targetAngle =
+    nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+  const diff = Math.atan2(Math.sin(targetAngle - van.angle), Math.cos(targetAngle - van.angle));
+  van.angle += diff * Math.min(1, 6 * dt);
+
+  if (nav.axis === "x") {
+    van.y += (snapRoadY(van.y) - van.y) * Math.min(1, 2.5 * dt);
+  } else {
+    van.x += (snapRoadX(van.x) - van.x) * Math.min(1, 2.5 * dt);
+  }
+
+  const wantSpeed = 148;
+  van.speed += (wantSpeed - van.speed) * Math.min(1, 2 * dt);
+  van.x += Math.cos(van.angle) * van.speed * dt;
+  van.y += Math.sin(van.angle) * van.speed * dt;
+
+  const hit = resolveSolidFn(van, 16);
+
+  if (van.x < minX) {
+    van.x = minX;
+    if (nav.axis === "x") van.dir = 1;
+  } else if (van.x > maxX) {
+    van.x = maxX;
+    if (nav.axis === "x") van.dir = -1;
+  }
+  if (van.y < minY) {
+    van.y = minY;
+    if (nav.axis === "y") van.dir = 1;
+  } else if (van.y > maxY) {
+    van.y = maxY;
+    if (nav.axis === "y") van.dir = -1;
+  }
+
+  nav.stuckT += dt;
+  if (nav.stuckT >= 0.75) {
+    const moved = Math.hypot(van.x - nav.anchorX, van.y - nav.anchorY);
+    nav.stuckT = 0;
+    nav.anchorX = van.x;
+    nav.anchorY = van.y;
+    if (moved < 12 || (hit && moved < 24)) {
+      van.dir = van.dir >= 0 ? -1 : 1;
+      nav.axis = nav.axis === "x" ? "y" : "x";
+      van.x = Math.max(minX, Math.min(maxX, snapRoadX(van.x)));
+      van.y = Math.max(minY, Math.min(maxY, snapRoadY(van.y)));
+      van.angle =
+        nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+      nav.turnCd = 1.2;
+    }
+  }
+}
+
 export function carFeel(type: CarType) {
   if (type === "sport") return { slide: 1.75, plant: 0.22, shove: 0.12, calm: false };
   if (type === "coupe") return { slide: 1.15, plant: 0.4, shove: 0.15, calm: false };

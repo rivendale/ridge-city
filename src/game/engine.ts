@@ -14,6 +14,7 @@ import {
 import { isCheatAllowedForJob, matchCheatSequence, MAX_SPORTS_USES, MAX_STASH_USES, type CheatId } from "./cheats";
 import {
   canChargeDrift,
+  computeCopMaxSpeed,
   computeNearMissBonus,
   computePaySprayOutcome,
   computeStreetEscapePayout,
@@ -59,6 +60,7 @@ import {
   buildTimeTrialRoute,
   carFeel,
   carStats,
+  createCourierNavState,
   districtAt,
   DISTRICTS,
   dispatchContract,
@@ -79,11 +81,14 @@ import {
   scoreStuntChainStep,
   snapRoadX,
   snapRoadY,
+  stepCourierVan,
+  type CourierNavState,
   type StuntRamp,
   type TimeTrialRoute,
 } from "./world";
 import {
   WorldMpClient,
+  WorldMpPresenceGate,
   carColorToColorIdx,
   carTypeToVehicleKind,
   parseJoinRoomParam,
@@ -306,16 +311,20 @@ export function createGame(
   let edgeHorn = false;
 
   const worldMp = new WorldMpClient("ridgecity");
+  const mpPresence = new WorldMpPresenceGate();
+  const remoteHornCd = new Map<number, number>();
   let mpName = "Driver";
   let mpStatus: WorldMpStatus = "offline";
   let mpRoom = "";
   let mpHumans = 1;
   let hornBroadcastUntil = 0;
+  let nextRoadblockId = 1;
 
   let stuntRoute: StuntRamp[] = [];
   let trialIndex = 0;
   let trialRoute: TimeTrialRoute | null = null;
   let courierVan: Vehicle | null = null;
+  let courierNav: CourierNavState | null = null;
   let courierArmor = COURIER_MAX_ARMOR;
   let courierHitCd = 0;
   let courierPinTime = 0;
@@ -325,17 +334,43 @@ export function createGame(
     mpStatus = status;
     mpRoom = room;
     mpHumans = humans;
+    if (status !== "online") mpPresence.reset();
     if (running) onHud(snapshot());
   };
   worldMp.onEmote = (ev) => {
     if (!running || !gameStarted || busted || screen !== "play") return;
+    if (ev.slotId === worldMp.slotId) return;
     if (ev.kind === "horn" || ev.kind === "siren") {
+      const last = remoteHornCd.get(ev.slotId) ?? -Infinity;
+      if (simTime - last < 1.5) return;
+      remoteHornCd.set(ev.slotId, simTime);
       if (dist(player.x, player.y, ev.x, ev.z) < 1600) {
         sfx("remote_horn");
         emit(ev.x, ev.z, "#47f5ef", 5);
       }
     }
   };
+
+  function broadcastState() {
+    const activePlay = gameStarted && !busted && screen === "play";
+    if (!activePlay) {
+      mpPresence.tick(worldMp, false);
+      return;
+    }
+    const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
+    const boostFlag = boostLeft > 0 ? 2 : 0;
+    mpPresence.tick(worldMp, true, {
+      x: player.x,
+      y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
+      z: player.y,
+      yaw: player.vehicle ? player.vehicle.angle : player.angle,
+      speed: player.vehicle ? player.vehicle.speed : 0,
+      mode: player.vehicle ? 1 : 0,
+      vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
+      colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : undefined,
+      flags: hornFlag | boostFlag,
+    });
+  }
 
   /** CSS-pixel screen size (HUD / minimap). */
   function screenSize() {
@@ -539,9 +574,23 @@ export function createGame(
     return best;
   }
 
-  function removeRoadblockProps() {
+  function removeRoadblockProps(roadblockId?: number) {
     for (let i = props.length - 1; i >= 0; i--) {
-      if (props[i].roadblock) props.splice(i, 1);
+      if (!props[i].roadblock) continue;
+      if (roadblockId === undefined || props[i].roadblockId === roadblockId) {
+        props.splice(i, 1);
+      }
+    }
+  }
+
+  function pruneDeadCops() {
+    for (let i = cops.length - 1; i >= 0; i--) {
+      if (!cops[i].alive) {
+        if (cops[i].block && cops[i].roadblockId !== undefined) {
+          removeRoadblockProps(cops[i].roadblockId);
+        }
+        cops.splice(i, 1);
+      }
     }
   }
 
@@ -554,14 +603,14 @@ export function createGame(
       peakWanted = 0;
       spotted = false;
       coolMeter = 0;
+      cops.length = 0;
+      removeRoadblockProps();
     }
     player.heatTimer = player.wanted ? 8 + player.wanted * 4 : 0;
     player.unseen = 0;
     if (player.wanted > 0) {
       ensureCops();
       syncRoadblocks();
-    } else {
-      removeRoadblockProps();
     }
     if (player.wanted > prevWanted && player.wanted >= 2 && gameStarted && !busted) {
       const tier = getHeatTierSpec(player.wanted, difficulty);
@@ -664,6 +713,7 @@ export function createGame(
     stuntRoute = [];
     trialRoute = null;
     courierVan = null;
+    courierNav = null;
     courierArmor = COURIER_MAX_ARMOR;
     courierHitCd = 0;
     courierPinTime = 0;
@@ -885,6 +935,7 @@ export function createGame(
         speed: 135,
         dir: bestSpawn.dir,
       });
+      courierNav = createCourierNavState(courierVan);
       courierArmor = COURIER_MAX_ARMOR;
       courierHitCd = 0;
       courierPinTime = 0;
@@ -1028,7 +1079,7 @@ export function createGame(
     }
   }
 
-  function advanceJob() {
+  function advanceJob(customToast?: string) {
     const j = JOBS[currentJob];
     if (currentJob === "radio") {
       if (radioKind === "dispatch") {
@@ -1036,7 +1087,7 @@ export function createGame(
         contract = dispatchContract(++dispatchIndex);
       }
       addCash(radioPay);
-      toast("JOB DONE  ·  +$" + radioPay);
+      toast(customToast ?? "JOB DONE  ·  +$" + radioPay);
       player.respect += 1;
       persist();
       const chain = radioKind === "dispatch";
@@ -1455,20 +1506,68 @@ export function createGame(
     return { x: gx, y: gy };
   }
 
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    if (
+      target.tagName === "INPUT" ||
+      target.tagName === "TEXTAREA" ||
+      target.tagName === "SELECT" ||
+      target.isContentEditable
+    ) {
+      return true;
+    }
+    return Boolean(target.closest?.("[contenteditable='true']"));
+  }
+
   function ensureCops() {
+    pruneDeadCops();
     const spec = getHeatTierSpec(player.wanted, difficulty);
+    const active = cops.filter((c) => c.alive && !c.block);
+    if (active.length > spec.copsNeeded) {
+      const sorted = active
+        .slice()
+        .sort((a, b) => dist(b.x, b.y, player.x, player.y) - dist(a.x, a.y, player.x, player.y));
+      for (let i = 0; i < active.length - spec.copsNeeded; i++) {
+        sorted[i].alive = false;
+      }
+      pruneDeadCops();
+    }
+    const remaining = cops.filter((c) => c.alive && !c.block);
+    const easy = difficulty === "beginner";
+    const baseAcc = easy ? 160 : 240;
+    const baseTurn = easy ? 1.9 : 2.35;
+    remaining.forEach((c, i) => {
+      const isInt = i < spec.interceptors;
+      c.interceptor = isInt;
+      c.color = isInt ? "#1e2736" : "#d8dde2";
+      c.max = computeCopMaxSpeed(player.wanted, difficulty, isInt);
+      c.acc = baseAcc + spec.accBonus + (isInt ? 20 : 0);
+      c.turn = baseTurn + spec.turnBonus;
+    });
     while (cops.filter((c) => c.alive && !c.block).length < spec.copsNeeded) spawnCop();
   }
 
   function syncRoadblocks() {
+    pruneDeadCops();
     const spec = getHeatTierSpec(player.wanted, difficulty);
     if (spec.roadblocks <= 0) {
       for (const c of cops) if (c.block) c.alive = false;
+      pruneDeadCops();
       removeRoadblockProps();
       return;
     }
     const want = spec.roadblocks;
     const have = cops.filter((c) => c.block && c.alive);
+    if (have.length > want) {
+      const excess = have
+        .slice()
+        .sort((a, b) => dist(b.x, b.y, player.x, player.y) - dist(a.x, a.y, player.x, player.y));
+      for (let i = 0; i < have.length - want; i++) {
+        excess[i].alive = false;
+      }
+      pruneDeadCops();
+      return;
+    }
     if (have.length >= want) return;
     const gx = snapRoadX(player.x);
     const gy = snapRoadY(player.y);
@@ -1484,9 +1583,11 @@ export function createGame(
       const sy = clamp(s.y, 80, WORLD.h - 80);
       if (dist(sx, sy, player.x, player.y) < 140) continue;
       if (cops.some((c) => c.block && c.alive && dist(c.x, c.y, sx, sy) < 80)) continue;
+      const rbId = nextRoadblockId++;
       const v = makeCar(sx, sy, "cop", s.angle, {
         cop: true,
         block: true,
+        roadblockId: rbId,
         color: "#cfd5dc",
         max: 0,
         acc: 0,
@@ -1498,10 +1599,10 @@ export function createGame(
       const perpX = Math.abs(Math.cos(s.angle)) < 0.5 ? 28 : 0;
       const perpY = perpX === 0 ? 28 : 0;
       props.push(
-        { x: sx - perpX, y: sy - perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true },
-        { x: sx + perpX, y: sy + perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true },
-        { x: sx - perpX * 1.5, y: sy - perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true },
-        { x: sx + perpX * 1.5, y: sy + perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true },
+        { x: sx - perpX, y: sy - perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true, roadblockId: rbId },
+        { x: sx + perpX, y: sy + perpY, kind: "barrier", r: 10, block: true, frame: 8, roadblock: true, roadblockId: rbId },
+        { x: sx - perpX * 1.5, y: sy - perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true, roadblockId: rbId },
+        { x: sx + perpX * 1.5, y: sy + perpY * 1.5, kind: "cone", r: 5, block: false, frame: 3, roadblock: true, roadblockId: rbId },
       );
     }
   }
@@ -1530,7 +1631,7 @@ export function createGame(
       cop: true,
       interceptor: isInterceptor,
       color: isInterceptor ? "#1e2736" : "#d8dde2",
-      max: (easy ? 132 : 186) + spec.speedBonus + (isInterceptor ? 18 : 0),
+      max: computeCopMaxSpeed(player.wanted, difficulty, isInterceptor),
       acc: (easy ? 160 : 240) + spec.accBonus + (isInterceptor ? 20 : 0),
       turn: (easy ? 1.9 : 2.35) + spec.turnBonus,
       alive: true,
@@ -1751,7 +1852,7 @@ export function createGame(
       cheatBuf.length = 0;
       driftCharge = 0;
       if (screen === "garage") boostLeft = 0;
-      worldMp.sendAway();
+      mpPresence.markAway(worldMp);
     }
     if (edgeHorn && screen === "play") soundHorn();
     edgeJack = edgeAct = edgeMap = edgePause = edgeRadio = edgeHorn = false;
@@ -1768,44 +1869,14 @@ export function createGame(
     else toastMsg = "";
 
     if (busted || screen === "pause" || screen === "garage" || screen === "map" || screen === "settings") {
-      if (worldMp.status === "online") {
-      const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
-      const boostFlag = boostLeft > 0 ? 2 : 0;
-      worldMp.sendState({
-        x: player.x,
-        y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
-        z: player.y,
-        yaw: player.vehicle ? player.vehicle.angle : player.angle,
-        speed: player.vehicle ? player.vehicle.speed : 0,
-        mode: player.vehicle ? 1 : 0,
-        vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
-        colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : 0,
-        flags: hornFlag | boostFlag,
-      });
-    }
-
-    prevHeld = new Set(held);
+      mpPresence.markAway(worldMp);
+      prevHeld = new Set(held);
       return;
     }
     if (sprayLock > 0) {
       sprayLock -= dt;
-      if (worldMp.status === "online") {
-      const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
-      const boostFlag = boostLeft > 0 ? 2 : 0;
-      worldMp.sendState({
-        x: player.x,
-        y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
-        z: player.y,
-        yaw: player.vehicle ? player.vehicle.angle : player.angle,
-        speed: player.vehicle ? player.vehicle.speed : 0,
-        mode: player.vehicle ? 1 : 0,
-        vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
-        colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : 0,
-        flags: hornFlag | boostFlag,
-      });
-    }
-
-    prevHeld = new Set(held);
+      broadcastState();
+      prevHeld = new Set(held);
       return;
     }
 
@@ -1835,23 +1906,8 @@ export function createGame(
     }
 
     if (screen !== "play") {
-      if (worldMp.status === "online") {
-      const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
-      const boostFlag = boostLeft > 0 ? 2 : 0;
-      worldMp.sendState({
-        x: player.x,
-        y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
-        z: player.y,
-        yaw: player.vehicle ? player.vehicle.angle : player.angle,
-        speed: player.vehicle ? player.vehicle.speed : 0,
-        mode: player.vehicle ? 1 : 0,
-        vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
-        colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : 0,
-        flags: hornFlag | boostFlag,
-      });
-    }
-
-    prevHeld = new Set(held);
+      mpPresence.markAway(worldMp);
+      prevHeld = new Set(held);
       return;
     }
 
@@ -2029,11 +2085,6 @@ export function createGame(
               ) {
                 advanceJob();
               }
-            } else if (Math.abs(v.speed) > 70) {
-              spin = 0.6;
-              v.speed *= 0.4;
-              toast("SPIN OUT");
-              bang(0.26);
             }
           }
         }
@@ -2497,8 +2548,7 @@ export function createGame(
           if (jobProg >= trialRoute.checkpoints.length) {
             const tierRes = evaluateTimeTrialTier(radioClock, trialRoute.goldRemaining);
             radioPay = tierRes.tier === "GOLD" ? trialRoute.goldPay : trialRoute.silverPay;
-            toast(`${tierRes.tier} FINISH · +$${radioPay}`);
-            advanceJob();
+            advanceJob(`${tierRes.tier} FINISH · +$${radioPay}`);
           } else {
             const nextCp = trialRoute.checkpoints[jobProg];
             markers.length = 0;
@@ -2516,30 +2566,8 @@ export function createGame(
         clockOff();
       } else if (courierVan && courierVan.alive && courierArmor > 0) {
         courierHitCd = Math.max(0, courierHitCd - dt);
-        if (onVertRoad(courierVan.x)) {
-          courierVan.angle +=
-            (((courierVan.dir > 0 ? Math.PI / 2 : -Math.PI / 2) - courierVan.angle + Math.PI * 3) % (Math.PI * 2) -
-              Math.PI) *
-            0.09;
-        } else if (onHorzRoad(courierVan.y)) {
-          courierVan.angle +=
-            (((courierVan.dir > 0 ? 0 : Math.PI) - courierVan.angle + Math.PI * 3) % (Math.PI * 2) - Math.PI) * 0.09;
-        } else {
-          courierVan.x += (snapRoadX(courierVan.x) - courierVan.x) * 2 * dt;
-          courierVan.y += (snapRoadY(courierVan.y) - courierVan.y) * 2 * dt;
-        }
-        if (
-          Math.abs((courierVan.x % 400) - 48) < 10 &&
-          Math.abs((courierVan.y % 400) - 48) < 10 &&
-          Math.random() < 0.015
-        ) {
-          courierVan.dir *= -1;
-        }
-        const want = 148;
-        courierVan.speed += (want - courierVan.speed) * 2 * dt;
-        courierVan.x += Math.cos(courierVan.angle) * courierVan.speed * dt;
-        courierVan.y += Math.sin(courierVan.angle) * courierVan.speed * dt;
-        resolveSolid(courierVan, 16);
+        if (!courierNav) courierNav = createCourierNavState(courierVan);
+        stepCourierVan(courierVan, courierNav, dt, resolveSolid);
         markers[0] = { x: courierVan.x, y: courierVan.y, kind: "car" };
 
         const dVan = dist(player.x, player.y, courierVan.x, courierVan.y);
@@ -2670,21 +2698,7 @@ export function createGame(
       hint = "FOLLOW THE ARROW  ·  walk to MACK at the garage";
     else hint = "";
 
-    if (worldMp.status === "online") {
-      const hornFlag = simTime < hornBroadcastUntil || (player.wanted > 0 && !!player.vehicle?.cop) ? 1 : 0;
-      const boostFlag = boostLeft > 0 ? 2 : 0;
-      worldMp.sendState({
-        x: player.x,
-        y: air > 0 ? 16 * Math.sin(2 * Math.PI * air) : 0,
-        z: player.y,
-        yaw: player.vehicle ? player.vehicle.angle : player.angle,
-        speed: player.vehicle ? player.vehicle.speed : 0,
-        mode: player.vehicle ? 1 : 0,
-        vehicleKind: player.vehicle ? carTypeToVehicleKind(player.vehicle.type) : 0,
-        colorIdx: player.vehicle ? carColorToColorIdx(player.vehicle.color) : 0,
-        flags: hornFlag | boostFlag,
-      });
-    }
+    broadcastState();
 
     prevHeld = new Set(held);
   }
@@ -2740,6 +2754,7 @@ export function createGame(
       mackNext: mackNextLine(),
       mpStatus,
       mpRoom,
+      mpLastRoom: worldMp.lastRequestedRoom,
       mpHumans,
       heatTier: player.wanted,
       heatLabel: getHeatTierSpec(player.wanted, difficulty).label,
@@ -3005,8 +3020,7 @@ export function createGame(
   }
 
   function onKeyDown(e: KeyboardEvent) {
-    const target = e.target as HTMLElement | null;
-    if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+    if (isEditableTarget(e.target)) return;
     const code = e.code || "";
     const arrow =
       code === "ArrowUp" ||
@@ -3040,6 +3054,7 @@ export function createGame(
     if (code === "Space" || code === "NumpadEnter") edgeAct = true;
   }
   function onKeyUp(e: KeyboardEvent) {
+    if (isEditableTarget(e.target)) return;
     held.delete(e.code);
     if (e.key === "ArrowUp") held.delete("ArrowUp");
     if (e.key === "ArrowDown") held.delete("ArrowDown");
@@ -3137,7 +3152,7 @@ export function createGame(
   const onVisibilityChange = () => {
     if (document.hidden && gameStarted) {
       persist();
-      worldMp.sendAway();
+      mpPresence.markAway(worldMp);
     } else if (!document.hidden && !settings.muted) resumeAudio();
     if (document.hidden) {
       held.clear();
@@ -3257,13 +3272,19 @@ export function createGame(
     respawn,
     pause: () => {
       if (screen === "pause" || screen === "settings") screen = gameStarted ? "play" : "start";
-      else if (screen === "play") screen = "pause";
+      else if (screen === "play") {
+        screen = "pause";
+        mpPresence.markAway(worldMp);
+      }
       onHud(snapshot());
     },
     openSettings: () => {
       if (screen === "settings" || screen === "pause") screen = gameStarted ? "play" : "start";
       else if (screen === "start") screen = "settings";
-      else if (screen === "play") screen = "pause";
+      else if (screen === "play") {
+        screen = "pause";
+        mpPresence.markAway(worldMp);
+      }
       onHud(snapshot());
     },
     closeOverlay: () => {
@@ -3299,10 +3320,17 @@ export function createGame(
     },
     mpConnect: (roomCode = "PUBLIC", name = mpName) => {
       mpName = sanitizeHandle(name, "Driver");
+      mpPresence.reset();
       worldMp.connect(roomCode, mpName);
       onHud(snapshot());
     },
+    mpReconnect: () => {
+      mpPresence.reset();
+      worldMp.reconnect();
+      onHud(snapshot());
+    },
     mpDisconnect: () => {
+      mpPresence.reset();
       worldMp.disconnect();
       onHud(snapshot());
     },

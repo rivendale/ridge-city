@@ -94,7 +94,7 @@ export function getHeatTierSpec(wanted: number, difficulty: Difficulty): HeatTie
       interceptors: 0,
       roadblocks: 0,
       sirenRateHz: 1.0,
-      speedBonus: 0,
+      speedBonus: easy ? 10 : 18,
       accBonus: 0,
       turnBonus: 0,
       flankChance: 0,
@@ -108,7 +108,7 @@ export function getHeatTierSpec(wanted: number, difficulty: Difficulty): HeatTie
       interceptors: 2,
       roadblocks: 0,
       sirenRateHz: 1.35,
-      speedBonus: easy ? 12 : 20,
+      speedBonus: easy ? 22 : 40,
       accBonus: easy ? 22 : 34,
       turnBonus: 0.18,
       flankChance: 0.25,
@@ -130,11 +130,23 @@ export function getHeatTierSpec(wanted: number, difficulty: Difficulty): HeatTie
     interceptors: Math.min(copsNeeded, level - 1),
     roadblocks: level >= 5 ? (easy ? 2 : 3) : easy ? 1 : 2,
     sirenRateHz: 1.65 + (level - 3) * 0.15,
-    speedBonus: (easy ? 28 : 42) + (level - 3) * (easy ? 10 : 14),
+    speedBonus: (easy ? 58 : 82) + (level - 3) * (easy ? 10 : 18),
     accBonus: (easy ? 40 : 56) + (level - 3) * 12,
     turnBonus: 0.3,
     flankChance: 0.45,
   };
+}
+
+/** Final patrol cruiser/interceptor top speed matching or exceeding main across Heat 1-5. */
+export function computeCopMaxSpeed(
+  wanted: number,
+  difficulty: Difficulty,
+  isInterceptor = false,
+): number {
+  const easy = difficulty === "beginner";
+  const baseMax = easy ? 128 : 186;
+  const spec = getHeatTierSpec(wanted, difficulty);
+  return baseMax + spec.speedBonus + (isInterceptor ? (easy ? 12 : 18) : 0);
 }
 
 /** Escalated clean-shake street escape payout by peak wanted tier. */

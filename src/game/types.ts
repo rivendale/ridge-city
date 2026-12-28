@@ -102,6 +102,7 @@ export interface Vehicle {
   wantedStarAt: number;
   interceptor?: boolean;
   courier?: boolean;
+  roadblockId?: number;
 }
 
 export interface Ped {
@@ -161,6 +162,7 @@ export interface Prop {
   block: boolean;
   frame: number;
   roadblock?: boolean;
+  roadblockId?: number;
 }
 
 export interface JobDef {
@@ -214,6 +216,7 @@ export interface HudSnapshot {
   saveNote: string;
   mpStatus: "offline" | "connecting" | "online" | "fallback";
   mpRoom: string;
+  mpLastRoom: string;
   mpHumans: number;
   heatTier: number;
   heatLabel: string;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  computeCopMaxSpeed,
   computePaySprayOutcome,
   computeStreetEscapePayout,
   getHeatTierSpec,
@@ -13,13 +14,17 @@ import {
   STUNT_CHAIN_TIME_LIMIT,
   STUNT_RAMPS,
   TIME_TRIAL_ROUTES,
+  WORLD,
   buildStuntChainRoute,
   buildTimeTrialRoute,
+  createCourierNavState,
   districtAt,
   evaluateTimeTrialTier,
+  makeCar,
   makeWorld,
   onRoad,
   scoreStuntChainStep,
+  stepCourierVan,
 } from "./world.ts";
 import {
   destroyAudio,
@@ -87,15 +92,77 @@ describe("New Radio Dispatch missions & Heat-Tier Patrol Escalation", () => {
     assert.deepEqual(evaluateTimeTrialTier(0, 22), { tier: "EXPIRED", payMultiplier: 0 });
   });
 
-  it("places Armored Courier Intercept spawns on open roads with multi-hit armor", () => {
+  it("simulates Armored Courier Intercept for 85s across all 4 spawns staying in-bounds and turning on roads", () => {
     assert.equal(COURIER_MAX_ARMOR, 3);
     assert.ok(COURIER_INTERCEPT_PAY >= 400);
+    const { buildings, props } = makeWorld();
+    const resolve = (ent: { x: number; y: number; speed?: number; angle?: number }, rad: number) => {
+      let hit = false;
+      for (const b of buildings) {
+        const nx = Math.max(b.x, Math.min(b.x + b.w, ent.x));
+        const ny = Math.max(b.y, Math.min(b.y + b.h, ent.y));
+        if (Math.hypot(ent.x - nx, ent.y - ny) < rad) {
+          ent.x = ent.x < b.x + b.w / 2 ? b.x - rad - 1 : b.x + b.w + rad + 1;
+          hit = true;
+        }
+      }
+      for (const p of props) {
+        if (!p.block) continue;
+        const d = Math.hypot(ent.x - p.x, ent.y - p.y);
+        if (d < rad + p.r * 0.6) {
+          ent.x += ((ent.x - p.x) / (d || 1)) * (rad + p.r * 0.6 - d);
+          ent.y += ((ent.y - p.y) / (d || 1)) * (rad + p.r * 0.6 - d);
+          hit = true;
+        }
+      }
+      return hit ? { nx: 1, ny: 0 } : null;
+    };
+
     for (const sp of COURIER_SPAWNS) {
       assert.equal(onRoad(sp.x, sp.y), true);
+      const van = makeCar(sp.x, sp.y, "van", sp.angle, { courier: true, dir: sp.dir, speed: 135 });
+      const nav = createCourierNavState(van);
+      let minX = van.x;
+      let maxX = van.x;
+      let minY = van.y;
+      let maxY = van.y;
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 0x100000000;
+      };
+      let totalDist = 0;
+      let px = van.x;
+      let py = van.y;
+      for (let step = 0; step < 85 * 60; step++) {
+        stepCourierVan(van, nav, 1 / 60, resolve, rand);
+        assert.ok(van.x >= 160 && van.x <= WORLD.w - 160, `x=${van.x} out of bounds`);
+        assert.ok(van.y >= 160 && van.y <= WORLD.h - 320, `y=${van.y} out of bounds`);
+        minX = Math.min(minX, van.x);
+        maxX = Math.max(maxX, van.x);
+        minY = Math.min(minY, van.y);
+        maxY = Math.max(maxY, van.y);
+        totalDist += Math.hypot(van.x - px, van.y - py);
+        px = van.x;
+        py = van.y;
+      }
+      assert.ok(totalDist > 8000, `van stayed moving (${totalDist}px)`);
+      assert.ok(maxX - minX > 400 && maxY - minY > 400, `van turned onto both H and V roads`);
     }
   });
 
-  it("escalates Heat-Tier patrols, roadblocks, interceptors, siren cadence, and Pay-n-Spray/escape rewards", () => {
+  it("escalates Heat-Tier patrols, roadblocks, interceptors, siren cadence, top speeds, and Pay-n-Spray/escape rewards", () => {
+    // Assert final computed cop top speeds match or exceed main across Heat 1-5
+    assert.equal(computeCopMaxSpeed(1, "experienced", false), 204);
+    assert.ok(computeCopMaxSpeed(2, "experienced", true) >= 222);
+    assert.ok(computeCopMaxSpeed(3, "experienced", false) >= 268);
+    assert.ok(computeCopMaxSpeed(4, "experienced", false) >= 286);
+    assert.ok(computeCopMaxSpeed(5, "experienced", false) >= 304);
+    assert.ok(computeCopMaxSpeed(3, "experienced", true) > 268);
+    assert.equal(computeCopMaxSpeed(1, "beginner", false), 138);
+    assert.ok(computeCopMaxSpeed(3, "beginner", false) >= 186);
+    assert.ok(computeCopMaxSpeed(4, "beginner", false) >= 196);
+    assert.ok(computeCopMaxSpeed(5, "beginner", false) >= 206);
     const h0 = getHeatTierSpec(0, "experienced");
     const h1 = getHeatTierSpec(1, "experienced");
     const h2 = getHeatTierSpec(2, "experienced");

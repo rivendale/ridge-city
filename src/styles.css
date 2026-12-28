@@ -69,6 +69,11 @@ canvas#game {
   max-width: min(360px, calc(100vw - 180px));
 }
 
+.hud.hud-inactive,
+.hud.hud-inactive * {
+  pointer-events: none !important;
+}
+
 .hud-left {
   display: flex;
   flex-direction: column;
@@ -79,7 +84,38 @@ canvas#game {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  gap: 8px;
+}
+
+.mp-invite-fallback {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
   gap: 6px;
+  background: rgba(8, 12, 16, 0.92);
+  border: 1px solid rgba(84, 238, 226, 0.55);
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  max-width: 100%;
+}
+
+.mp-invite-fallback input {
+  width: 180px;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  color: #b8fff8;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  outline: none;
+}
+
+.mp-invite-fallback button {
+  background: transparent;
+  border: none;
+  color: var(--color-muted);
+  font-weight: 700;
+  padding: 2px 6px;
 }
 
 .mp-pill {
@@ -390,7 +426,7 @@ canvas#game {
 .overlay {
   position: absolute;
   inset: 0;
-  z-index: 12;
+  z-index: 20;
   display: grid;
   place-items: center;
   background: rgba(5, 7, 10, 0.72);
@@ -675,7 +711,7 @@ canvas#game {
   position: absolute;
   top: 16px;
   right: 16px;
-  z-index: 14;
+  z-index: 22;
   background: var(--color-accent);
   color: var(--color-accent-fg);
   border: none;
@@ -826,20 +862,23 @@ canvas#game {
   }
 
   .act.sm {
-    min-width: 56px;
+    min-width: 58px;
     min-height: 44px;
     padding: 6px 8px;
   }
 
   .mp-pill {
     font-size: 12px;
-    padding: 5px 8px;
-    min-height: 30px;
+    padding: 8px 12px;
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .mp-leave {
-    min-width: 28px;
-    min-height: 30px;
+    min-width: 44px;
+    min-height: 44px;
+    display: inline-grid;
+    place-items: center;
   }
 
   .act.sm.brake {

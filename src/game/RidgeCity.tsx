@@ -61,6 +61,7 @@ const emptyHud: HudSnapshot = {
   saveNote: "",
   mpStatus: "offline",
   mpRoom: "",
+  mpLastRoom: "PUBLIC",
   mpHumans: 1,
   heatTier: 0,
   heatLabel: "",
@@ -208,15 +209,19 @@ export function RidgeCity() {
   const [stamp] = useState(() => saveStamp());
   const [hud, setHud] = useState<HudSnapshot>({ ...emptyHud, hasSave: hasSave() });
   const [mpCopied, setMpCopied] = useState(false);
+  const [mpInviteFallback, setMpInviteFallback] = useState<string | null>(null);
   const [joinInput, setJoinInput] = useState("");
   const mpCopyTimer = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const game = createGame(canvas, setHud);
     gameRef.current = game;
     return () => {
+      mountedRef.current = false;
       if (mpCopyTimer.current !== null) window.clearTimeout(mpCopyTimer.current);
       game.destroy();
       gameRef.current = null;
@@ -263,6 +268,10 @@ export function RidgeCity() {
     });
   }, [hud.screen]);
 
+  useEffect(() => {
+    if (hud.mpStatus !== "online") setMpInviteFallback(null);
+  }, [hud.mpStatus]);
+
   const g = gameRef;
   const driftFill = computeDriftMeterFill(hud.driftCharge, hud.boostLeft, hud.turboMode);
   const driftState = computeDriftMeterState(hud.driftCharge, hud.boostLeft);
@@ -274,25 +283,41 @@ export function RidgeCity() {
       ? hud.heatPct
       : Math.round(hud.escapeProgress * 100);
   const playing = hud.screen !== "start" && hud.screen !== "settings";
+  const hudActive = hud.screen === "play";
 
   const handleMpPillClick = () => {
     if (hud.mpStatus === "connecting") return;
     if (hud.mpStatus === "online" && hud.mpRoom) {
       const invite = `${window.location.origin}${window.location.pathname}?join=${encodeURIComponent(hud.mpRoom)}`;
       const flashCopied = () => {
+        if (!mountedRef.current) return;
         if (mpCopyTimer.current !== null) window.clearTimeout(mpCopyTimer.current);
         setMpCopied(true);
         g.current?.mpNotifyCopy(hud.mpRoom);
         mpCopyTimer.current = window.setTimeout(() => {
           mpCopyTimer.current = null;
-          setMpCopied(false);
+          if (mountedRef.current) setMpCopied(false);
         }, 1500);
       };
       if (navigator.clipboard?.writeText) {
-        void navigator.clipboard.writeText(invite).then(flashCopied, flashCopied);
+        void navigator.clipboard.writeText(invite).then(
+          () => {
+            if (!mountedRef.current) return;
+            setMpInviteFallback(null);
+            flashCopied();
+          },
+          () => {
+            if (!mountedRef.current) return;
+            setMpInviteFallback(invite);
+          },
+        );
       } else {
-        flashCopied();
+        setMpInviteFallback(invite);
       }
+      return;
+    }
+    if (hud.mpStatus === "fallback") {
+      g.current?.mpReconnect();
       return;
     }
     const urlJoin = parseJoinRoomParam(window.location.search);
@@ -305,14 +330,20 @@ export function RidgeCity() {
       ? `Online · ${hud.mpRoom} (${hud.mpHumans}/32)`
       : hud.mpStatus === "connecting"
         ? `Joining ${hud.mpRoom || "PUBLIC"}...`
-        : "Solo";
+        : hud.mpStatus === "fallback"
+          ? `Reconnect · ${hud.mpLastRoom || "PUBLIC"}`
+          : "Solo";
 
   return (
     <div ref={wrapRef} className="game-root">
       <canvas ref={canvasRef} id="game" width={960} height={540} />
 
       {playing && hud.screen !== "map" && (
-        <div className="hud" aria-hidden={hud.screen !== "play"}>
+        <div
+          className={hudActive ? "hud" : "hud hud-inactive"}
+          aria-hidden={!hudActive}
+          inert={!hudActive ? true : undefined}
+        >
           <div className="hud-left">
             <div className="hud-chips-row">
               <div className="hud-chip cash">
@@ -323,7 +354,13 @@ export function RidgeCity() {
                 type="button"
                 className={`mp-pill ${hud.mpStatus}`}
                 onClick={handleMpPillClick}
-                title={hud.mpStatus === "online" ? "Copy ?join invite link" : "Join 32-player world room"}
+                title={
+                  hud.mpStatus === "online"
+                    ? "Copy ?join invite link"
+                    : hud.mpStatus === "fallback"
+                      ? `Reconnect to ${hud.mpLastRoom || "PUBLIC"}`
+                      : "Join 32-player world room"
+                }
               >
                 <span className="mp-dot" aria-hidden="true" />
                 <span>{mpPillLabel}</span>
@@ -334,12 +371,34 @@ export function RidgeCity() {
                   className="mp-leave"
                   aria-label="Leave multiplayer room"
                   title="Switch to Solo"
-                  onClick={() => g.current?.mpDisconnect()}
+                  onClick={() => {
+                    setMpInviteFallback(null);
+                    g.current?.mpDisconnect();
+                  }}
                 >
                   ×
                 </button>
               )}
             </div>
+            {mpInviteFallback && hud.mpStatus === "online" && (
+              <div className="mp-invite-fallback">
+                <input
+                  type="text"
+                  readOnly
+                  value={mpInviteFallback}
+                  aria-label="Invite link"
+                  onFocus={(e) => e.currentTarget.select()}
+                  onClick={(e) => e.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  aria-label="Close invite link"
+                  onClick={() => setMpInviteFallback(null)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
             <div className="wanted" aria-label="wanted level">
               {Array.from({ length: 5 }, (_, i) => (
                 <span key={i} className={i < hud.wanted ? "star on" : "star"} />
@@ -570,10 +629,25 @@ export function RidgeCity() {
                       WORLD MULTIPLAYER (32-PLAYER)
                     </span>
                     <span className="mp-pause-status">
-                      {hud.mpStatus === "online" ? `${hud.mpRoom} · ${hud.mpHumans}/32` : hud.mpStatus.toUpperCase()}
+                      {hud.mpStatus === "online"
+                        ? `${hud.mpRoom} · ${hud.mpHumans}/32`
+                        : hud.mpStatus === "connecting"
+                          ? `JOINING ${hud.mpRoom || "PUBLIC"}...`
+                          : hud.mpStatus === "fallback"
+                            ? `DISCONNECTED · ${hud.mpLastRoom || "PUBLIC"}`
+                            : "SOLO"}
                     </span>
                   </div>
                   <div className="mp-pause-actions">
+                    {hud.mpStatus === "fallback" && (
+                      <button
+                        type="button"
+                        className="text-btn"
+                        onClick={() => g.current?.mpReconnect()}
+                      >
+                        Reconnect {hud.mpLastRoom || "PUBLIC"}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="text-btn"

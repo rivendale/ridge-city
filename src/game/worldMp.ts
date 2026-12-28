@@ -110,11 +110,11 @@ export function vehicleKindToCarType(kind: number): CarType {
   return "compact";
 }
 
-export function carColorToColorIdx(color: string | null | undefined): number {
-  if (!color) return 0;
+export function carColorToColorIdx(color: string | null | undefined): number | undefined {
+  if (!color) return undefined;
   const low = color.toLowerCase();
   const idx = RIDGE_PLAYER_PALETTE.findIndex((c) => c.toLowerCase() === low);
-  return idx >= 0 ? idx : 0;
+  return idx >= 0 ? idx : undefined;
 }
 
 export function colorIdxToCarColor(idx: number): string {
@@ -455,6 +455,61 @@ export class WorldSnapshotInterpolator {
   }
 }
 
+export function isCompatibleWelcomeRoom(requestedRoom: string, assignedRoom: unknown): assignedRoom is string {
+  if (typeof assignedRoom !== "string") return false;
+  if (requestedRoom === "PUBLIC") {
+    return /^(?:PUBLIC|PUBLIC-(?:[2-9]|1[0-6]))$/.test(assignedRoom);
+  }
+  return assignedRoom === requestedRoom;
+}
+
+/** Coordinates active-play 20 Hz state sync and one-shot away transitions when paused/hidden. */
+export class WorldMpPresenceGate {
+  private sentAway = false;
+
+  reset(): void {
+    this.sentAway = false;
+  }
+
+  tick(
+    client: WorldMpClient,
+    activePlay: boolean,
+    state?: {
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      speed: number;
+      mode: number;
+      vehicleKind: number;
+      colorIdx?: number;
+      flags?: number;
+    },
+    nowMs?: number,
+  ): void {
+    if (client.status !== "online") {
+      this.sentAway = false;
+      return;
+    }
+    if (!activePlay) {
+      if (!this.sentAway) {
+        this.sentAway = true;
+        client.sendAway();
+      }
+      return;
+    }
+    this.sentAway = false;
+    if (state) client.sendState(state, nowMs);
+  }
+
+  markAway(client: WorldMpClient): void {
+    if (client.status === "online" && !this.sentAway) {
+      this.sentAway = true;
+      client.sendAway();
+    }
+  }
+}
+
 export class WorldMpClient {
   readonly game: WorldGameId;
   readonly interpolator = new WorldSnapshotInterpolator();
@@ -470,6 +525,10 @@ export class WorldMpClient {
   private ws: WebSocket | null = null;
   private lastSendMs = 0;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
+  private manualDisconnect = false;
+  private lastPlayerName = "Driver";
   private relayBaseUrl = DEFAULT_WORLD_RELAY_URL;
   private myColorIdx = Math.floor(Math.random() * 16);
 
@@ -481,8 +540,18 @@ export class WorldMpClient {
     return `icf_world_rejoin_${this.game}_${room}`;
   }
 
-  connect(roomCode = "PUBLIC", playerName = "Driver"): void {
-    this.disconnect();
+  reconnect(): void {
+    this.connect(this.lastRequestedRoom || "PUBLIC", this.lastPlayerName);
+  }
+
+  connect(roomCode = "PUBLIC", playerName = "Driver", isAutoReconnect = false): void {
+    this.teardownSocket();
+    this.clearReconnectTimer();
+    if (!isAutoReconnect) {
+      this.reconnectAttempts = 0;
+    }
+    this.manualDisconnect = false;
+
     const room = roomCode.trim().toUpperCase();
     if (!isValidRoomCode(room)) {
       this.setStatus("fallback", "", 1);
@@ -490,6 +559,8 @@ export class WorldMpClient {
     }
     this.roomCode = room;
     this.lastRequestedRoom = room;
+    const safeName = sanitizeHandle(playerName, "Driver");
+    this.lastPlayerName = safeName;
 
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
       this.setStatus("fallback", "", 1);
@@ -502,7 +573,6 @@ export class WorldMpClient {
 
     this.setStatus("connecting", room, 1);
 
-    const safeName = sanitizeHandle(playerName, "Driver");
     let rejoinKey: string | undefined;
     try {
       rejoinKey = sessionStorage.getItem(this.getRejoinStorageKey(room)) ?? undefined;
@@ -552,14 +622,22 @@ export class WorldMpClient {
         if (msg.t === "welcome") {
           this.clearTimer();
           const slot = msg.slotId;
-          if (typeof slot !== "number" || !Number.isInteger(slot) || slot < 0 || slot >= MAX_HUMANS_PER_ROOM) {
-            this.disconnect();
-            this.setStatus("fallback", "", 1);
+          const validHandshake =
+            msg.proto === PROTO_VERSION &&
+            msg.game === this.game &&
+            isCompatibleWelcomeRoom(room, msg.roomCode) &&
+            typeof slot === "number" &&
+            Number.isInteger(slot) &&
+            slot >= 0 &&
+            slot < MAX_HUMANS_PER_ROOM;
+          if (!validHandshake) {
+            this.failClosed("bad_welcome");
             return;
           }
-          const assignedRoom = typeof msg.roomCode === "string" && isValidRoomCode(msg.roomCode) ? msg.roomCode : room;
+          const assignedRoom = msg.roomCode as string;
           this.roomCode = assignedRoom;
-          this.slotId = slot;
+          this.slotId = slot as number;
+          this.reconnectAttempts = 0;
           this.interpolator.reset();
           this.applyRoster(msg.roster);
           if (typeof msg.rejoinKey === "string" && msg.rejoinKey.length > 0 && msg.rejoinKey.length <= 128) {
@@ -595,8 +673,7 @@ export class WorldMpClient {
             z: typeof msg.z === "number" && Number.isFinite(msg.z) ? msg.z : 0,
           });
         } else if (msg.t === "error" && this.status === "connecting") {
-          this.disconnect();
-          this.setStatus("fallback", "", 1);
+          this.failClosed("server_error");
         }
       });
 
@@ -606,28 +683,52 @@ export class WorldMpClient {
         this.ws = null;
         this.interpolator.reset();
         this.roster.clear();
-        if (this.status !== "offline") {
+        if (!this.manualDisconnect && this.status !== "offline") {
           this.setStatus("fallback", "", 1);
+          this.scheduleReconnect();
         }
       });
 
       ws.addEventListener("error", () => {
         if (this.ws !== ws) return;
         if (this.status === "connecting") {
-          this.disconnect();
+          this.teardownSocket();
           this.setStatus("fallback", "", 1);
+          if (!this.manualDisconnect) this.scheduleReconnect();
         }
       });
 
       this.connectTimer = setTimeout(() => {
         if (this.status === "connecting") {
-          this.disconnect();
+          this.teardownSocket();
           this.setStatus("fallback", "", 1);
+          if (!this.manualDisconnect) this.scheduleReconnect();
         }
       }, 5000);
     } catch {
       this.setStatus("fallback", "", 1);
     }
+  }
+
+  private failClosed(reason: string): void {
+    this.manualDisconnect = true;
+    this.clearReconnectTimer();
+    this.teardownSocket(1002, reason);
+    this.setStatus("fallback", "", 1);
+  }
+
+  private scheduleReconnect(): void {
+    if (this.manualDisconnect || this.reconnectTimer !== null) return;
+    if (this.reconnectAttempts >= 3) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    const baseMs = Math.min(12000, 1500 * Math.pow(2, this.reconnectAttempts));
+    const jitterMs = Math.floor(Math.random() * 400);
+    this.reconnectAttempts += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.manualDisconnect || this.status === "online" || this.status === "connecting") return;
+      this.connect(this.lastRequestedRoom || "PUBLIC", this.lastPlayerName, true);
+    }, baseMs + jitterMs);
   }
 
   private applyRoster(raw: unknown): void {
@@ -682,10 +783,19 @@ export class WorldMpClient {
     nowMs = typeof performance !== "undefined" ? performance.now() : Date.now(),
   ): void {
     if (this.status !== "online" || !this.ws || this.ws.readyState !== 1) return;
+    if (
+      !Number.isFinite(st.x) ||
+      !Number.isFinite(st.y) ||
+      !Number.isFinite(st.z) ||
+      !Number.isFinite(st.yaw) ||
+      !Number.isFinite(st.speed)
+    ) {
+      return;
+    }
     if (this.lastSendMs > nowMs) this.lastSendMs = nowMs;
     if (nowMs - this.lastSendMs < 50) return;
     this.lastSendMs = this.lastSendMs === 0 || nowMs - this.lastSendMs > 150 ? nowMs : this.lastSendMs + 50;
-    const wrappedYaw = Number.isFinite(st.yaw) ? Math.atan2(Math.sin(st.yaw), Math.cos(st.yaw)) : 0;
+    const wrappedYaw = Math.atan2(Math.sin(st.yaw), Math.cos(st.yaw));
     const colorIdx =
       typeof st.colorIdx === "number" && Number.isInteger(st.colorIdx) && st.colorIdx >= 0 && st.colorIdx <= 15
         ? st.colorIdx
@@ -754,13 +864,20 @@ export class WorldMpClient {
     }
   }
 
-  disconnect(): void {
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+  }
+
+  private teardownSocket(code = 1000, reason = "client_exit"): void {
     this.clearTimer();
     if (this.ws) {
       const w = this.ws;
       this.ws = null;
       try {
-        w.close(1000, "client_exit");
+        w.close(code, reason);
       } catch {
         /* socket already closed */
       }
@@ -769,6 +886,13 @@ export class WorldMpClient {
     this.roster.clear();
     this.slotId = -1;
     this.lastSendMs = 0;
+  }
+
+  disconnect(): void {
+    this.manualDisconnect = true;
+    this.clearReconnectTimer();
+    this.reconnectAttempts = 0;
+    this.teardownSocket(1000, "client_exit");
     this.status = "offline";
     this.roomCode = "";
     this.humans = 1;

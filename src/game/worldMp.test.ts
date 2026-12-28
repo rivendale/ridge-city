@@ -8,6 +8,7 @@ import {
   WORLD_SNAPSHOT_MAX_BYTES,
   WORLD_SNAPSHOT_PLAYER_BYTES,
   WorldMpClient,
+  WorldMpPresenceGate,
   WorldSnapshotInterpolator,
   carColorToColorIdx,
   carTypeToVehicleKind,
@@ -15,6 +16,7 @@ import {
   decodeWorldSnapshot,
   encodeWorldSnapshot,
   generateRoomCode,
+  isCompatibleWelcomeRoom,
   isSafeCallsign,
   isValidRoomCode,
   lerpAngle,
@@ -247,7 +249,15 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
     assert.equal(vehicleKindToCarType(99), "compact");
     const cIdx = carColorToColorIdx("#2c4a7a");
     assert.equal(cIdx, 1);
+    assert.equal(carColorToColorIdx("#123456"), undefined);
+    assert.equal(carColorToColorIdx(null), undefined);
     assert.equal(colorIdxToCarColor(1), "#2c4a7a");
+
+    assert.equal(isCompatibleWelcomeRoom("PUBLIC", "PUBLIC"), true);
+    assert.equal(isCompatibleWelcomeRoom("PUBLIC", "PUBLIC-4"), true);
+    assert.equal(isCompatibleWelcomeRoom("PUBLIC", "ABC234"), false);
+    assert.equal(isCompatibleWelcomeRoom("ABC234", "ABC234"), true);
+    assert.equal(isCompatibleWelcomeRoom("ABC234", "XYZ789"), false);
 
     const prevWs = (globalThis as Record<string, unknown>).WebSocket;
     const prevNav = Object.getOwnPropertyDescriptor(globalThis, "navigator");
@@ -317,6 +327,28 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
       assert.equal(JSON.parse(ws.sent[ws.sent.length - 2]).t, "emote");
       assert.equal(JSON.parse(ws.sent[ws.sent.length - 1]).t, "away");
 
+      // Non-finite state values are dropped safely
+      const beforeNan = ws.sent.length;
+      client.sendState({ x: Number.NaN, y: 0, z: 200, yaw: 0, speed: 0, mode: 1, vehicleKind: 1 }, 2000);
+      assert.equal(ws.sent.length, beforeNan);
+
+      // Presence gate: paused ticks emit 0 state messages and at most 1 away message
+      const gate = new WorldMpPresenceGate();
+      const beforeGate = ws.sent.length;
+      for (let i = 0; i < 30; i++) {
+        gate.tick(client, false, { x: 120, y: 0, z: 200, yaw: 0, speed: 0, mode: 1, vehicleKind: 1 }, 3000 + i * 50);
+      }
+      const pausedMsgs = ws.sent.slice(beforeGate).map((s) => JSON.parse(s));
+      assert.equal(pausedMsgs.filter((m) => m.t === "state").length, 0);
+      assert.equal(pausedMsgs.filter((m) => m.t === "away").length, 1);
+
+      // Resuming emits state again and resets the away latch
+      gate.tick(client, true, { x: 140, y: 0, z: 210, yaw: 0, speed: 80, mode: 1, vehicleKind: 1 }, 5000);
+      gate.tick(client, false);
+      const afterResume = ws.sent.slice(beforeGate + 1).map((s) => JSON.parse(s));
+      assert.equal(afterResume[0].t, "state");
+      assert.equal(afterResume[1].t, "away");
+
       client.disconnect();
       assert.equal(client.status, "offline");
       assert.deepEqual(ws.closedWith, { code: 1000, reason: "client_exit" });
@@ -331,6 +363,80 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
       (globalThis as Record<string, unknown>).WebSocket = prevWs;
       if (prevNav) Object.defineProperty(globalThis, "navigator", prevNav);
       else delete (globalThis as Record<string, unknown>).navigator;
+    }
+  });
+
+  it("rejects incompatible welcome proto, game, or roomCode without storing rejoinKey and reconnects to lastRequestedRoom", () => {
+    const prevWs = (globalThis as Record<string, unknown>).WebSocket;
+    const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "sessionStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => store.set(k, String(v)),
+      },
+    });
+    FakeWebSocket.instances = [];
+    (globalThis as Record<string, unknown>).WebSocket = FakeWebSocket;
+
+    try {
+      const client = new WorldMpClient("ridgecity");
+
+      // Bad proto
+      client.connect("ABC234", "Ace");
+      const ws1 = FakeWebSocket.instances[0];
+      ws1.emit("message", {
+        data: JSON.stringify({ t: "welcome", proto: 2, game: "ridgecity", roomCode: "ABC234", slotId: 0, rejoinKey: "bad1", roster: [] }),
+      });
+      assert.equal(client.status, "fallback");
+      assert.equal(ws1.closedWith?.code, 1002);
+      assert.equal(store.size, 0);
+
+      // Wrong game
+      client.connect("ABC234", "Ace");
+      const ws2 = FakeWebSocket.instances[1];
+      ws2.emit("message", {
+        data: JSON.stringify({ t: "welcome", proto: 1, game: "harbortown", roomCode: "ABC234", slotId: 0, rejoinKey: "bad2", roster: [] }),
+      });
+      assert.equal(client.status, "fallback");
+      assert.equal(ws2.closedWith?.code, 1002);
+      assert.equal(store.size, 0);
+
+      // Mismatched private room
+      client.connect("ABC234", "Ace");
+      const ws3 = FakeWebSocket.instances[2];
+      ws3.emit("message", {
+        data: JSON.stringify({ t: "welcome", proto: 1, game: "ridgecity", roomCode: "XYZ789", slotId: 0, rejoinKey: "bad3", roster: [] }),
+      });
+      assert.equal(client.status, "fallback");
+      assert.equal(ws3.closedWith?.code, 1002);
+      assert.equal(store.size, 0);
+
+      // PUBLIC overflow shard is accepted
+      client.connect("PUBLIC", "Ace");
+      const ws4 = FakeWebSocket.instances[3];
+      ws4.emit("message", {
+        data: JSON.stringify({ t: "welcome", proto: 1, game: "ridgecity", roomCode: "PUBLIC-3", slotId: 1, rejoinKey: "ok-shard", roster: [] }),
+      });
+      assert.equal(client.status, "online");
+      assert.equal(client.roomCode, "PUBLIC-3");
+      assert.equal(store.get("icf_world_rejoin_ridgecity_PUBLIC-3"), "ok-shard");
+
+      // Reconnect targets lastRequestedRoom ("XYZ789")
+      client.connect("XYZ789", "Ace");
+      const ws5 = FakeWebSocket.instances[4];
+      ws5.emit("close");
+      assert.equal(client.status, "fallback");
+      assert.equal(client.lastRequestedRoom, "XYZ789");
+      client.reconnect();
+      const ws6 = FakeWebSocket.instances[5];
+      assert.ok(ws6.url.endsWith("room=XYZ789"));
+      client.disconnect();
+    } finally {
+      (globalThis as Record<string, unknown>).WebSocket = prevWs;
+      if (prevStorage) Object.defineProperty(globalThis, "sessionStorage", prevStorage);
+      else delete (globalThis as Record<string, unknown>).sessionStorage;
     }
   });
 });
