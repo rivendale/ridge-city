@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   computeCopMaxSpeed,
   computePaySprayOutcome,
   computeStreetEscapePayout,
   getHeatTierSpec,
+  releaseHeldKey,
 } from "./driving.ts";
 import {
   COURIER_INTERCEPT_PAY,
@@ -149,6 +153,44 @@ describe("New Radio Dispatch missions & Heat-Tier Patrol Escalation", () => {
       assert.ok(totalDist > 8000, `van stayed moving (${totalDist}px)`);
       assert.ok(maxX - minX > 400 && maxY - minY > 400, `van turned onto both H and V roads`);
     }
+
+    // While pinned by player, stepCourierVan never snaps/teleports to a distant road
+    const pinnedVan = makeCar(2120, 2120, "van", 0, { courier: true, dir: 1, speed: 0 });
+    const pinnedNav = createCourierNavState(pinnedVan);
+    const blockedResolve = (ent: { x: number; y: number }) => {
+      ent.x = 2120;
+      ent.y = 2120;
+      return { nx: -1, ny: 0 };
+    };
+    for (let i = 0; i < 120; i++) {
+      stepCourierVan(pinnedVan, pinnedNav, 1 / 60, blockedResolve, () => 0.9, true);
+    }
+    assert.ok(Math.hypot(pinnedVan.x - 2120, pinnedVan.y - 2120) < 10, "pinned van must not teleport away");
+    assert.equal(pinnedNav.stuckStage, 0);
+
+    // Unpinned first stall reverses dir on current axis without snapping to a different axis
+    const stuckVan = makeCar(2120, 2120, "van", 0, { courier: true, dir: 1, speed: 0 });
+    const stuckNav = createCourierNavState(stuckVan);
+    for (let i = 0; i < 50; i++) {
+      stepCourierVan(stuckVan, stuckNav, 1 / 60, blockedResolve, () => 0.9, false);
+    }
+    assert.equal(stuckVan.dir, -1);
+    assert.equal(stuckNav.axis, "x");
+    assert.equal(stuckVan.x, 2120);
+  });
+
+  it("releases held keys on keyup regardless of focused input target", () => {
+    const held = new Set(["KeyW", "ArrowUp"]);
+    releaseHeldKey(held, "KeyW", "w");
+    assert.equal(held.has("KeyW"), false);
+    releaseHeldKey(held, "ShiftLeft", "ArrowUp");
+    assert.equal(held.has("ArrowUp"), false);
+
+    const engineSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "engine.ts"), "utf8");
+    const onKeyDownMatch = engineSrc.match(/function onKeyDown\([\s\S]*?\n  \}/);
+    const onKeyUpMatch = engineSrc.match(/function onKeyUp\([\s\S]*?\n  \}/);
+    assert.ok(onKeyDownMatch?.[0].includes("isEditableTarget"), "onKeyDown guards editable inputs");
+    assert.equal(onKeyUpMatch?.[0].includes("isEditableTarget"), false, "onKeyUp must always release held keys");
   });
 
   it("escalates Heat-Tier patrols, roadblocks, interceptors, siren cadence, top speeds, and Pay-n-Spray/escape rewards", () => {

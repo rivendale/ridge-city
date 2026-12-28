@@ -713,7 +713,7 @@ export class WorldMpClient {
   private failClosed(reason: string): void {
     this.manualDisconnect = true;
     this.clearReconnectTimer();
-    this.teardownSocket(1002, reason);
+    this.teardownSocket(4002, reason);
     this.setStatus("fallback", "", 1);
   }
 

@@ -214,6 +214,7 @@ export interface CourierNavState {
   axis: "x" | "y";
   turnCd: number;
   stuckT: number;
+  stuckStage: number;
   anchorX: number;
   anchorY: number;
 }
@@ -223,6 +224,7 @@ export function createCourierNavState(van: { x: number; y: number; angle: number
     axis: Math.abs(Math.cos(van.angle)) >= Math.abs(Math.sin(van.angle)) ? "x" : "y",
     turnCd: 0.6,
     stuckT: 0,
+    stuckStage: 0,
     anchorX: van.x,
     anchorY: van.y,
   };
@@ -232,7 +234,7 @@ export function createCourierNavState(van: { x: number; y: number; angle: number
  * Step the Armored Courier Van along the road grid:
  * - Turns onto both horizontal and vertical roads at intersections
  * - Reverses before reaching world/water bounds [160, WORLD.w - 160] x [160, WORLD.h - 320]
- * - Recovers deterministically if blocked/stuck
+ * - Recovers cleanly if blocked (reversing direction first before snapping, and never teleporting while pinned)
  */
 export function stepCourierVan(
   van: Vehicle,
@@ -240,6 +242,7 @@ export function stepCourierVan(
   dt: number,
   resolveSolidFn: (ent: { x: number; y: number; speed?: number; angle?: number }, rad: number) => unknown,
   rand: () => number = Math.random,
+  pinned = false,
 ) {
   const minX = 160;
   const maxX = WORLD.w - 160;
@@ -304,6 +307,14 @@ export function stepCourierVan(
     if (nav.axis === "y") van.dir = -1;
   }
 
+  if (pinned) {
+    nav.stuckT = 0;
+    nav.stuckStage = 0;
+    nav.anchorX = van.x;
+    nav.anchorY = van.y;
+    return;
+  }
+
   nav.stuckT += dt;
   if (nav.stuckT >= 0.75) {
     const moved = Math.hypot(van.x - nav.anchorX, van.y - nav.anchorY);
@@ -311,13 +322,25 @@ export function stepCourierVan(
     nav.anchorX = van.x;
     nav.anchorY = van.y;
     if (moved < 12 || (hit && moved < 24)) {
-      van.dir = van.dir >= 0 ? -1 : 1;
-      nav.axis = nav.axis === "x" ? "y" : "x";
-      van.x = Math.max(minX, Math.min(maxX, snapRoadX(van.x)));
-      van.y = Math.max(minY, Math.min(maxY, snapRoadY(van.y)));
-      van.angle =
-        nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+      if (nav.stuckStage === 0) {
+        // First recovery attempt: reverse direction on current axis without teleporting.
+        van.dir = van.dir >= 0 ? -1 : 1;
+        van.angle =
+          nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        nav.stuckStage = 1;
+      } else {
+        // Second consecutive stall: switch axis and snap onto nearest road center.
+        van.dir = van.dir >= 0 ? -1 : 1;
+        nav.axis = nav.axis === "x" ? "y" : "x";
+        van.x = Math.max(minX, Math.min(maxX, snapRoadX(van.x)));
+        van.y = Math.max(minY, Math.min(maxY, snapRoadY(van.y)));
+        van.angle =
+          nav.axis === "x" ? (van.dir >= 0 ? 0 : Math.PI) : van.dir >= 0 ? Math.PI / 2 : -Math.PI / 2;
+        nav.stuckStage = 0;
+      }
       nav.turnCd = 1.2;
+    } else {
+      nav.stuckStage = 0;
     }
   }
 }

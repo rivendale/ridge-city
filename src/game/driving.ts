@@ -137,6 +137,14 @@ export function getHeatTierSpec(wanted: number, difficulty: Difficulty): HeatTie
   };
 }
 
+export function releaseHeldKey(held: Set<string>, code: string, key?: string): void {
+  held.delete(code);
+  if (key === "ArrowUp") held.delete("ArrowUp");
+  if (key === "ArrowDown") held.delete("ArrowDown");
+  if (key === "ArrowLeft") held.delete("ArrowLeft");
+  if (key === "ArrowRight") held.delete("ArrowRight");
+}
+
 /** Final patrol cruiser/interceptor top speed matching or exceeding main across Heat 1-5. */
 export function computeCopMaxSpeed(
   wanted: number,

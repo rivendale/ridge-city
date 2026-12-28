@@ -51,6 +51,9 @@ class FakeWebSocket {
     this.sent.push(data);
   }
   close(code?: number, reason?: string): void {
+    if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(`Invalid WebSocket close code: ${code}`, "InvalidAccessError");
+    }
     this.readyState = 3;
     this.closedWith = { code, reason };
   }
@@ -390,7 +393,7 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
         data: JSON.stringify({ t: "welcome", proto: 2, game: "ridgecity", roomCode: "ABC234", slotId: 0, rejoinKey: "bad1", roster: [] }),
       });
       assert.equal(client.status, "fallback");
-      assert.equal(ws1.closedWith?.code, 1002);
+      assert.equal(ws1.closedWith?.code, 4002);
       assert.equal(store.size, 0);
 
       // Wrong game
@@ -400,7 +403,7 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
         data: JSON.stringify({ t: "welcome", proto: 1, game: "harbortown", roomCode: "ABC234", slotId: 0, rejoinKey: "bad2", roster: [] }),
       });
       assert.equal(client.status, "fallback");
-      assert.equal(ws2.closedWith?.code, 1002);
+      assert.equal(ws2.closedWith?.code, 4002);
       assert.equal(store.size, 0);
 
       // Mismatched private room
@@ -410,7 +413,7 @@ describe("Ridge City worldMp 32-player protocol & client", () => {
         data: JSON.stringify({ t: "welcome", proto: 1, game: "ridgecity", roomCode: "XYZ789", slotId: 0, rejoinKey: "bad3", roster: [] }),
       });
       assert.equal(client.status, "fallback");
-      assert.equal(ws3.closedWith?.code, 1002);
+      assert.equal(ws3.closedWith?.code, 4002);
       assert.equal(store.size, 0);
 
       // PUBLIC overflow shard is accepted

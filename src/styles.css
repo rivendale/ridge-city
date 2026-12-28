@@ -881,6 +881,11 @@ canvas#game {
     place-items: center;
   }
 
+  .mp-invite-fallback button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
   .act.sm.brake {
     min-width: 76px;
     min-height: 56px;

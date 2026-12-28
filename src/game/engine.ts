@@ -20,6 +20,7 @@ import {
   computeStreetEscapePayout,
   DRIFT_READY,
   getHeatTierSpec,
+  releaseHeldKey,
   shouldAwardEscape,
   stepDriftCharge,
 } from "./driving";
@@ -2567,7 +2568,8 @@ export function createGame(
       } else if (courierVan && courierVan.alive && courierArmor > 0) {
         courierHitCd = Math.max(0, courierHitCd - dt);
         if (!courierNav) courierNav = createCourierNavState(courierVan);
-        stepCourierVan(courierVan, courierNav, dt, resolveSolid);
+        const isPinned = courierPinTime > 0 || (!!player.vehicle && dist(player.x, player.y, courierVan.x, courierVan.y) < 52);
+        stepCourierVan(courierVan, courierNav, dt, resolveSolid, Math.random, isPinned);
         markers[0] = { x: courierVan.x, y: courierVan.y, kind: "car" };
 
         const dVan = dist(player.x, player.y, courierVan.x, courierVan.y);
@@ -3054,12 +3056,7 @@ export function createGame(
     if (code === "Space" || code === "NumpadEnter") edgeAct = true;
   }
   function onKeyUp(e: KeyboardEvent) {
-    if (isEditableTarget(e.target)) return;
-    held.delete(e.code);
-    if (e.key === "ArrowUp") held.delete("ArrowUp");
-    if (e.key === "ArrowDown") held.delete("ArrowDown");
-    if (e.key === "ArrowLeft") held.delete("ArrowLeft");
-    if (e.key === "ArrowRight") held.delete("ArrowRight");
+    releaseHeldKey(held, e.code, e.key);
   }
   function onBlur() {
     cheatBuf.length = 0;
