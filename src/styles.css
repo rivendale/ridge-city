@@ -65,14 +65,91 @@ canvas#game {
   align-items: flex-start;
   gap: 8px;
   pointer-events: none;
-  z-index: 5;
-  max-width: min(360px, calc(100vw - 200px));
+  z-index: 8;
+  max-width: min(360px, calc(100vw - 180px));
 }
 
 .hud-left {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.hud-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mp-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(8, 12, 16, 0.84);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-fg);
+  padding: 6px 10px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.mp-pill.online {
+  border-color: rgba(84, 238, 226, 0.55);
+  color: #b8fff8;
+}
+
+.mp-pill.connecting {
+  border-color: rgba(255, 218, 89, 0.5);
+  color: #ffe89e;
+}
+
+.mp-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--color-muted);
+  flex: none;
+}
+
+.mp-pill.online .mp-dot {
+  background: #54eee2;
+  box-shadow: 0 0 6px #54eee2;
+}
+
+.mp-pill.connecting .mp-dot {
+  background: #ffda59;
+}
+
+.mp-leave {
+  pointer-events: auto;
+  background: rgba(8, 12, 16, 0.84);
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-sm);
+  color: var(--color-muted);
+  padding: 5px 8px;
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.heat-tier-tag {
+  margin-left: 6px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #ff9e94;
+  text-shadow: 0 1px 2px #000;
+  align-self: center;
 }
 
 .hud-chip {
@@ -235,7 +312,7 @@ canvas#game {
   font-size: 22px;
   letter-spacing: 0.06em;
   border-left: 4px solid var(--color-accent);
-  z-index: 8;
+  z-index: 9;
   pointer-events: none;
 }
 
@@ -673,7 +750,7 @@ canvas#game {
 
 .cmd-row {
   display: flex;
-  gap: 10px;
+  gap: 6px;
 }
 
 .act {
@@ -749,8 +826,20 @@ canvas#game {
   }
 
   .act.sm {
-    min-width: 64px;
-    min-height: 48px;
+    min-width: 56px;
+    min-height: 44px;
+    padding: 6px 8px;
+  }
+
+  .mp-pill {
+    font-size: 12px;
+    padding: 5px 8px;
+    min-height: 30px;
+  }
+
+  .mp-leave {
+    min-width: 28px;
+    min-height: 30px;
   }
 
   .act.sm.brake {
@@ -906,4 +995,53 @@ canvas#game {
 }
 .hud-meta.tight {
   color: #7cf6e8;
+}
+
+.mp-pause-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: #121820;
+  border: 1px solid var(--color-line);
+}
+
+.mp-pause-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--color-fg);
+}
+
+.mp-pause-status {
+  color: #54eee2;
+}
+
+.mp-pause-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mp-join-row {
+  display: flex;
+  gap: 6px;
+}
+
+.mp-code-input {
+  flex: 1;
+  min-width: 0;
+  background: #0a0f14;
+  border: 1px solid var(--color-line);
+  color: var(--color-fg);
+  padding: 6px 10px;
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
 }

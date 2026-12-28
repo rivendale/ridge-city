@@ -168,6 +168,23 @@ export function sfx(kind: string) {
       beep(310, 0.28, "square", 0.14);
       beep(390, 0.28, "square", 0.08);
       break;
+    case "remote_horn":
+      beep(295, 0.18, "triangle", 0.07);
+      beep(370, 0.18, "triangle", 0.05, 0.02);
+      break;
+    case "stunt":
+      beep(160, 0.28, "sawtooth", 0.08, 0, 740);
+      beep(523, 0.14, "triangle", 0.1, 0.05);
+      beep(784, 0.2, "triangle", 0.1, 0.12);
+      break;
+    case "checkpoint":
+      beep(1046, 0.09, "triangle", 0.11);
+      beep(1318, 0.14, "triangle", 0.09, 0.07);
+      break;
+    case "heat":
+      beep(440, 0.12, "sawtooth", 0.09, 0, 620);
+      beep(660, 0.16, "square", 0.08, 0.11, 880);
+      break;
     case "spray":
       beep(400, 0.3, "sawtooth", 0.06);
       break;
@@ -242,9 +259,10 @@ export function setSiren(on: boolean) {
   }
 }
 
-export function tickSiren(now: number) {
+export function tickSiren(now: number, rate = 1) {
   if (!bus || !siren) return;
-  const wob = Math.sin(now / 180) > 0;
+  const speed = Math.max(0.5, Math.min(2.4, rate));
+  const wob = Math.sin((now * speed) / 180) > 0;
   siren.a.frequency.setTargetAtTime(wob ? 720 : 560, bus.ctx.currentTime, 0.04);
   siren.b.frequency.setTargetAtTime(wob ? 920 : 740, bus.ctx.currentTime, 0.04);
 }

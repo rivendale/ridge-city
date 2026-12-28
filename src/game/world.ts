@@ -74,6 +74,142 @@ export const CAR_COLORS = [
 
 export const DOCK_RAMP = { x: 1648, y: 2830, w: 92, h: 40 };
 
+export interface StuntRamp {
+  id: string;
+  district: string;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const STUNT_RAMPS: readonly StuntRamp[] = [
+  { id: "dock", district: "Harbor Docks", name: "Dock Ramp", ...DOCK_RAMP },
+  { id: "bricktown", district: "Bricktown Pizzerias", name: "Oven Alley Ramp", x: 880, y: 828, w: 92, h: 40 },
+  { id: "neon", district: "Neon Row", name: "Neon Strip Ramp", x: 2500, y: 1628, w: 92, h: 40 },
+  { id: "foundry", district: "Foundry Yards", name: "Foundry Spur Ramp", x: 3680, y: 1228, w: 92, h: 40 },
+];
+
+export const STUNT_CHAIN_TIME_LIMIT = 75;
+export const STUNT_CHAIN_BASE_PAY = 360;
+
+/** Select 3 distinct district ramps starting near (startX, startY). */
+export function buildStuntChainRoute(startX: number, startY: number): StuntRamp[] {
+  let nearestIdx = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < STUNT_RAMPS.length; i++) {
+    const r = STUNT_RAMPS[i];
+    const d = Math.hypot(r.x + r.w / 2 - startX, r.y + r.h / 2 - startY);
+    if (d < bestDist) {
+      bestDist = d;
+      nearestIdx = i;
+    }
+  }
+  return [
+    STUNT_RAMPS[nearestIdx],
+    STUNT_RAMPS[(nearestIdx + 1) % STUNT_RAMPS.length],
+    STUNT_RAMPS[(nearestIdx + 2) % STUNT_RAMPS.length],
+  ];
+}
+
+/** Validate ramp launch speed/heading and compute escalating style combo bonus. */
+export function scoreStuntChainStep(
+  stepIndex: number,
+  speed: number,
+  cosHeading: number,
+): { cleared: boolean; comboBonus: number } {
+  if (speed <= 155 || cosHeading <= 0.45) {
+    return { cleared: false, comboBonus: 0 };
+  }
+  const idx = Math.max(0, Math.floor(stepIndex));
+  return { cleared: true, comboBonus: 60 + idx * 50 };
+}
+
+export interface TimeTrialCheckpoint {
+  x: number;
+  y: number;
+  district: string;
+}
+
+export interface TimeTrialRoute {
+  id: string;
+  name: string;
+  timeLimit: number;
+  goldRemaining: number;
+  silverPay: number;
+  goldPay: number;
+  checkpoints: readonly TimeTrialCheckpoint[];
+}
+
+export const TIME_TRIAL_ROUTES: readonly TimeTrialRoute[] = [
+  {
+    id: "harbor-brick-dash",
+    name: "Harbor to Bricktown Dash",
+    timeLimit: 60,
+    goldRemaining: 22,
+    silverPay: 300,
+    goldPay: 450,
+    checkpoints: [
+      { x: 2448, y: 2448, district: "Harbor Docks" },
+      { x: 1648, y: 2448, district: "Harbor Docks" },
+      { x: 848, y: 2048, district: "Bricktown Pizzerias" },
+      { x: 848, y: 1248, district: "Bricktown Pizzerias" },
+    ],
+  },
+  {
+    id: "neon-loop",
+    name: "Neon Row Circuit",
+    timeLimit: 58,
+    goldRemaining: 20,
+    silverPay: 320,
+    goldPay: 480,
+    checkpoints: [
+      { x: 2048, y: 1648, district: "Neon Row" },
+      { x: 2048, y: 848, district: "Neon Row" },
+      { x: 2848, y: 848, district: "Neon Row" },
+      { x: 2848, y: 1648, district: "Neon Row" },
+    ],
+  },
+  {
+    id: "foundry-express",
+    name: "Foundry Express",
+    timeLimit: 62,
+    goldRemaining: 22,
+    silverPay: 340,
+    goldPay: 510,
+    checkpoints: [
+      { x: 2848, y: 2048, district: "Neon Row" },
+      { x: 3648, y: 2048, district: "Foundry Yards" },
+      { x: 3648, y: 1248, district: "Foundry Yards" },
+      { x: 4048, y: 848, district: "Foundry Yards" },
+    ],
+  },
+];
+
+export function buildTimeTrialRoute(index: number): TimeTrialRoute {
+  const safe = ((Math.floor(index) % TIME_TRIAL_ROUTES.length) + TIME_TRIAL_ROUTES.length) % TIME_TRIAL_ROUTES.length;
+  return TIME_TRIAL_ROUTES[safe];
+}
+
+export function evaluateTimeTrialTier(
+  remainingSec: number,
+  goldRemaining: number,
+): { tier: "GOLD" | "SILVER" | "EXPIRED"; payMultiplier: number } {
+  if (remainingSec <= 0) return { tier: "EXPIRED", payMultiplier: 0 };
+  if (remainingSec >= goldRemaining) return { tier: "GOLD", payMultiplier: 1.5 };
+  return { tier: "SILVER", payMultiplier: 1.0 };
+}
+
+export const COURIER_MAX_ARMOR = 3;
+export const COURIER_INTERCEPT_PAY = 420;
+export const COURIER_SPAWNS: readonly { x: number; y: number; angle: number; dir: number }[] = [
+  { x: 2048, y: 2048, angle: 0, dir: 1 },
+  { x: 1248, y: 1648, angle: Math.PI / 2, dir: 1 },
+  { x: 2848, y: 1248, angle: Math.PI, dir: -1 },
+  { x: 3648, y: 2048, angle: -Math.PI / 2, dir: -1 },
+];
+
 export function carFeel(type: CarType) {
   if (type === "sport") return { slide: 1.75, plant: 0.22, shove: 0.12, calm: false };
   if (type === "coupe") return { slide: 1.15, plant: 0.4, shove: 0.15, calm: false };
