@@ -12,6 +12,7 @@ import {
   setMuted,
   unlockAudio,
 } from "../src/game/audio.ts";
+import { computeRadarCenter, readSafeAreaInsets } from "../src/game/safeArea.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -24,14 +25,15 @@ describe("mobile phone polish pass", () => {
     );
   });
 
-  it("uses 100dvh with 100vh fallback on root containers and start card", () => {
+  it("uses 100dvh with 100% fallback on root containers and combined min() on start card", () => {
     const css = readFileSync(join(root, "src/styles.css"), "utf8");
-    assert.match(css, /#root,\s*\n\s*#app\s*\{[^}]*height:\s*100vh;\s*\n\s*height:\s*100dvh;/);
-    assert.match(css, /\.game-root\s*\{[^}]*height:\s*100vh;\s*\n\s*height:\s*100dvh;/);
+    assert.match(css, /#root,\s*\n\s*#app\s*\{[^}]*height:\s*100%;\s*\n\s*height:\s*100dvh;/);
+    assert.match(css, /\.game-root\s*\{[^}]*height:\s*100%;\s*\n\s*height:\s*100dvh;/);
     assert.match(
       css,
-      /\.start-card\s*\{[^}]*max-height:\s*min\(92vh,\s*720px\);\s*\n\s*max-height:\s*min\(92dvh,\s*720px\);/,
+      /\.start-card\s*\{[^}]*max-height:\s*min\(100%,\s*92vh,\s*720px\);\s*\n\s*max-height:\s*min\(100%,\s*92dvh,\s*720px\);/,
     );
+    assert.doesNotMatch(css, /max-height:\s*min\(100%,\s*720px\);/);
   });
 
   it("disables all backdrop-filter blurs on coarse pointer / mobile viewports with dark fallbacks", () => {
@@ -58,11 +60,28 @@ describe("mobile phone polish pass", () => {
     ]);
   });
 
-  it("protects HUD, map close, overlays, and touch controls with env(safe-area-inset-*)", () => {
+  it("protects HUD, map close, overlays, touch controls, and radar with env(safe-area-inset-*)", () => {
     const css = readFileSync(join(root, "src/styles.css"), "utf8");
+    const draw = readFileSync(join(root, "src/game/draw.ts"), "utf8");
+    assert.match(css, /:root\s*\{[^}]*--safe-top:\s*env\(safe-area-inset-top,\s*0px\);/);
+    assert.match(css, /:root\s*\{[^}]*--safe-right:\s*env\(safe-area-inset-right,\s*0px\);/);
+    assert.match(
+      css,
+      /right:\s*calc\(12px\s*\+\s*max\(12px,\s*env\(safe-area-inset-right\)\)\s*\+\s*clamp\(118px,\s*22vmin,\s*172px\)\);/,
+    );
+    assert.match(draw, /computeRadarCenter\(vs,\s*rad\)/);
+    assert.deepEqual(computeRadarCenter({ w: 844, h: 390 }, 59, { top: 0, right: 0 }), {
+      cx: 844 - 59 - 12,
+      cy: 59 + 12,
+    });
+    assert.deepEqual(computeRadarCenter({ w: 844, h: 390 }, 59, { top: 44, right: 34 }), {
+      cx: 844 - 59 - 34,
+      cy: 59 + 44,
+    });
     for (const selector of [
       ".hud",
       ".hint",
+      ".controls-hint",
       ".hud-tools",
       ".overlay",
       ".map-close",
@@ -78,6 +97,39 @@ describe("mobile phone polish pass", () => {
         `Expected safe-area-inset protection in ${selector}`,
       );
     }
+  });
+
+  it("reads --safe-top and --safe-right safely in DOM and non-DOM environments", (t) => {
+    assert.deepEqual(readSafeAreaInsets(), { top: 0, right: 0 });
+
+    const prevDoc = Object.getOwnPropertyDescriptor(globalThis, "document");
+    const prevGetComputedStyle = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+    t.after(() => {
+      if (prevDoc) Object.defineProperty(globalThis, "document", prevDoc);
+      else delete globalThis.document;
+      if (prevGetComputedStyle) Object.defineProperty(globalThis, "getComputedStyle", prevGetComputedStyle);
+      else delete globalThis.getComputedStyle;
+    });
+
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: { documentElement: {} },
+    });
+    Object.defineProperty(globalThis, "getComputedStyle", {
+      configurable: true,
+      value: () => ({
+        getPropertyValue: (prop) => (prop === "--safe-top" ? "44px" : prop === "--safe-right" ? "34px" : "0px"),
+      }),
+    });
+    assert.deepEqual(readSafeAreaInsets(), { top: 44, right: 34 });
+
+    Object.defineProperty(globalThis, "getComputedStyle", {
+      configurable: true,
+      value: () => ({
+        getPropertyValue: () => "not-a-number",
+      }),
+    });
+    assert.deepEqual(readSafeAreaInsets(), { top: 0, right: 0 });
   });
 
   it("sets navigator.audioSession.type='playback' before AudioContext and resumes on visibilitychange", (t) => {
@@ -192,7 +244,19 @@ describe("mobile phone polish pass", () => {
     assert.equal(getAudioDiagnostics().state, "running");
     assert.ok(events.includes("resume:playback"));
 
-    // Read-only / missing audioSession fails safely without throwing
+    // Throwing getter, read-only property, and missing audioSession fail safely without aborting unlockAudio()
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        get audioSession() {
+          throw new Error("audioSession getter blocked");
+        },
+      },
+    });
+    assert.equal(configureAudioSession(), false);
+    destroyAudio();
+    assert.ok(unlockAudio());
+
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       value: {

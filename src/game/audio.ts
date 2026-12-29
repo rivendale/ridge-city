@@ -24,11 +24,11 @@ type NavigatorWithAudioSession = Navigator & {
 
 export function configureAudioSession(): boolean {
   if (typeof navigator === "undefined") return false;
-  const nav = navigator as NavigatorWithAudioSession;
-  if (!nav.audioSession) return false;
   try {
-    nav.audioSession.type = "playback";
-    return nav.audioSession.type === "playback";
+    const session = (navigator as NavigatorWithAudioSession)?.audioSession;
+    if (!session) return false;
+    session.type = "playback";
+    return session.type === "playback";
   } catch {
     return false;
   }

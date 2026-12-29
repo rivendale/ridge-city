@@ -9,6 +9,7 @@ import type {
   Skid,
   Vehicle,
 } from "./types";
+import { computeRadarCenter, readSafeAreaInsets } from "./safeArea";
 import {
   STREET_COLORS,
   computeIntersectionCrosswalks,
@@ -1338,10 +1339,11 @@ export function drawHudNav(
   if (d < 90) return;
   const ang = isoHeading(dx, dy);
   const meters = Math.max(1, Math.round(d / 8));
+  const { top: safeTop, right: safeRight } = readSafeAreaInsets();
   const radar = Math.max(118, Math.min(172, Math.min(vs.w, vs.h) * 0.22));
   const padL = 22;
-  const padR = radar + 26;
-  const padT = 22;
+  const padR = radar + 14 + Math.max(12, safeRight);
+  const padT = Math.max(22, safeTop + 12);
   const padB = 110;
   const { sx, sy } = screenPoint(s, t.x, t.y);
   const onScreen = sx > padL && sx < vs.w - padR && sy > padT && sy < vs.h - padB;
@@ -1430,8 +1432,9 @@ export function drawPoliceChevrons(
 
     // Keep clear of top-right radar and icon tools; on short landscape phones
     // where radarBottom overlaps touchTop, push left of the radar.
-    const radarLeft = vs.w - radar - 24;
-    const radarBottom = radar + 24;
+    const { top: safeTop, right: safeRight } = readSafeAreaInsets();
+    const radarLeft = vs.w - radar - Math.max(12, safeRight) - 12;
+    const radarBottom = radar + Math.max(12, safeTop) + 12;
     if (ex > radarLeft && ey < radarBottom) {
       if (isTouchLayout && radarBottom > touchTop) ex = radarLeft;
       else if (Math.abs(ex - radarLeft) < Math.abs(ey - radarBottom)) ex = radarLeft;
@@ -1464,8 +1467,7 @@ export function drawMinimap(
 ) {
   const size = Math.max(118, Math.min(172, Math.min(vs.w, vs.h) * 0.22));
   const rad = size / 2;
-  const cx = vs.w - rad - 12;
-  const cy = rad + 12;
+  const { cx, cy } = computeRadarCenter(vs, rad);
   const range = 900;
   const scale = rad / range;
   const px = s.player.x;
