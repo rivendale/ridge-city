@@ -6,7 +6,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' wss://icf-world-mp.nick-c4c.workers.dev; worker-src 'self'; media-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
     />
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <meta name="theme-color" content="#0d1117" />
     <meta name="description" content="Ridge City: a top-down crime game for ages 10+. Jack cars, run jobs, shake the cops. No guns, no blood." />
     <title>Ridge City</title>
@@ -32,7 +32,7 @@
     <div id="root">
       <footer
         class="static-legal-shell"
-        style="position:fixed;bottom:12px;left:0;right:0;text-align:center;font:12px/1.4 system-ui,sans-serif;color:#8b98a5"
+        style="position:fixed;bottom:12px;bottom:max(12px,env(safe-area-inset-bottom));left:0;right:0;text-align:center;font:12px/1.4 system-ui,sans-serif;color:#8b98a5"
       >
         <a href="https://icf.games/privacy" rel="noopener noreferrer" style="color:inherit">Privacy</a>
         ·
