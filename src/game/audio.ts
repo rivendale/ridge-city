@@ -18,6 +18,22 @@ let radioIndex = 0;
 let iOSUnlocked = false;
 const STATIONS = ["RIDGE FM", "DOCKS AM", "WEST 91"];
 
+type NavigatorWithAudioSession = Navigator & {
+  audioSession?: { type?: string };
+};
+
+export function configureAudioSession(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as NavigatorWithAudioSession;
+  if (!nav.audioSession) return false;
+  try {
+    nav.audioSession.type = "playback";
+    return nav.audioSession.type === "playback";
+  } catch {
+    return false;
+  }
+}
+
 export function isAudioNeedsResume(state: AudioContextState | "interrupted" | string): boolean {
   return state === "suspended" || state === "interrupted";
 }
@@ -46,6 +62,7 @@ function pokeSilentBuffer(ctx: AudioContext) {
 }
 
 export function unlockAudio() {
+  configureAudioSession();
   const Ctx = getAudioContextConstructor();
   if (!Ctx) return null;
   if (!bus) {
@@ -307,6 +324,7 @@ export function tickMusic(dt: number) {
 
 export function resumeAudio() {
   if (bus && isAudioNeedsResume(bus.ctx.state)) {
+    configureAudioSession();
     pokeSilentBuffer(bus.ctx);
     void bus.ctx.resume().catch(() => {});
   }
